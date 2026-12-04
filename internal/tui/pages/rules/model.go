@@ -50,6 +50,7 @@ type detailState struct {
 }
 
 type Model struct {
+	ui.SnapshotClock
 	snapshotStates  map[string]ui.SnapshotState
 	sharedRefresh   func(bool) tea.Cmd
 	client          Client
@@ -911,7 +912,7 @@ func (m *Model) SetSnapshotRefresh(refresh func(bool) tea.Cmd) { m.sharedRefresh
 
 func (m *Model) snapshotPlaceholder(resource, empty string) string {
 	if state, ok := m.snapshotStates[resource]; ok {
-		return state.Placeholder(empty)
+		return m.Placeholder(m.theme, state, empty)
 	}
 	return empty
 }

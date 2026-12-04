@@ -275,7 +275,12 @@ const servicePollInterval = 2 * time.Second
 type servicePollTickMsg struct{}
 
 func (model Model) Init() tea.Cmd {
-	return tea.Batch(waitSessionEvent(model.events), model.loadRootServiceStatus(), model.scheduleServicePoll(), model.inspectInstallation(), model.scheduleDiagnosticPoll())
+	var start tea.Cmd
+	if model.needsSpinner() {
+		gen := model.spinGen
+		start = func() tea.Msg { return startSpinnerTickMsg{gen: gen} }
+	}
+	return tea.Batch(start, waitSessionEvent(model.events), model.loadRootServiceStatus(), model.scheduleServicePoll(), model.inspectInstallation(), model.scheduleDiagnosticPoll())
 }
 
 func (model Model) scheduleServicePoll() tea.Cmd {
@@ -1604,7 +1609,14 @@ func (model Model) executeAction(intent ui.ActionIntentMsg) (tea.Model, tea.Cmd)
 
 // needsSpinner reports visible setup work or pending shell actions that need animation.
 func (model Model) needsSpinner() bool {
-	if model.refreshSession != nil {
+	if model.refreshSession != nil && (!model.stale || model.reconnecting) && model.active != ui.PageSetup {
+		// The status bar also shows these first reads on pages without snapshots.
+		for _, kind := range []session.EventKind{session.EventCore, session.EventSubscriptions} {
+			state := model.snapshotStates[kind]
+			if state.Pending && !state.Loaded && state.Failure == "" {
+				return true
+			}
+		}
 		for _, kind := range pageSnapshots(model.active) {
 			if model.snapshotStates[kind].Pending {
 				return true
@@ -1654,13 +1666,13 @@ func (model Model) statusBarData() ui.StatusBarData {
 	}
 	if model.snapshotStates != nil {
 		if state := model.snapshotStates[session.EventCore]; !state.Loaded {
-			data.CorePlaceholder = "Core: " + state.Placeholder("")
+			data.CorePlaceholder = "Core: " + ui.RenderPendingLabel(model.theme, model.now, ui.LoadingLabel)
 			if state.Failure != "" {
 				data.CorePlaceholder = "Core: Unavailable"
 			}
 		}
 		if state := model.snapshotStates[session.EventSubscriptions]; !state.Loaded {
-			data.Subscription = "Subscription: " + state.Placeholder("")
+			data.Subscription = "Subscription: " + ui.RenderPendingLabel(model.theme, model.now, ui.LoadingLabel)
 			if state.Failure != "" {
 				data.Subscription = "Subscription: Unavailable"
 			}
@@ -1766,7 +1778,7 @@ func (model Model) footerGlobalSegment() string {
 				label = mapped
 			}
 		}
-		return ui.SpinnerLabel(model.now, label)
+		return ui.RenderPendingLabel(model.theme, model.now, label)
 	}
 	if model.connected && model.status.Health == state.HealthDegraded && model.status.LastError != "" {
 		return ui.DaemonDegradedLabel + " — " + diagnosticSingleLine(model.status.LastError)

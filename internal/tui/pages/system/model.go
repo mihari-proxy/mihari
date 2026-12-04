@@ -339,6 +339,7 @@ var _ interface{ Err() error } = actionResultMsg{}
 
 // Model is the System page.
 type Model struct {
+	ui.SnapshotClock
 	snapshotStates        map[string]ui.SnapshotState
 	sharedRefresh         func(bool) tea.Cmd
 	auth                  authUI
@@ -3714,7 +3715,7 @@ func (m *Model) snapshotRowValue(rowID, value string) string {
 		resource = "logging"
 	}
 	if state, ok := m.snapshotStates[resource]; ok && !state.Loaded {
-		return state.Placeholder("")
+		return m.Placeholder(m.theme, state, "")
 	}
 	return value
 }

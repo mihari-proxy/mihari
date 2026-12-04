@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
 	subscriptionspage "github.com/mihari-proxy/mihari/internal/tui/pages/subscriptions"
@@ -162,5 +163,73 @@ func TestSnapshotDiagnostics_NewResourceFailuresReachSystemSummary(t *testing.T)
 		if m.diagnosticResourceSummary() == "" {
 			t.Fatalf("missing %s summary", kind)
 		}
+	}
+}
+
+func TestSnapshotLoading_StartupAnimatesVisibleIndicators(t *testing.T) {
+	m := NewModel()
+	m.width, m.height = 180, 45
+	m.setRefreshSession(session.New(nil, session.Options{}))
+	start := m.Init()
+	if start == nil {
+		t.Fatal("startup did not schedule animation before the first session event")
+	}
+	next, tick := m.Update(start())
+	m = next.(Model)
+	if tick == nil || !m.spinning {
+		t.Fatal("startup did not arm the spinner timer")
+	}
+	for i := 1; i <= 2; i++ {
+		at := time.Unix(0, int64(i)*int64(spinnerTickInterval))
+		next, cmd := m.Update(spinnerTickMsg{t: at, gen: m.spinGen})
+		m = next.(Model)
+		if cmd == nil {
+			t.Fatal("pending startup did not schedule the next frame")
+		}
+		view := m.View().Content
+		for label, count := range map[string]int{"Loading…": 7, "Fetching…": 1, "Working…": 1} {
+			want := ui.SpinnerLabel(at, label)
+			if got := strings.Count(normalizeRender(view), want); got != count {
+				t.Errorf("frame %d: found %d of %d %q labels", i, got, count, want)
+			}
+			if got := strings.Count(view, m.theme.Warning.Render(want)); got != count {
+				t.Errorf("frame %d: pending color on %d of %d %q labels", i, got, count, label)
+			}
+		}
+	}
+}
+
+func TestSnapshotLoading_StatusBarKeepsAnimatingAwayFromOverview(t *testing.T) {
+	m := NewModel()
+	m.setRefreshSession(session.New(nil, session.Options{}))
+	next, _ := m.Update(tea.KeyPressMsg{Code: '3', Text: "3"})
+	m = next.(Model)
+	if m.active != ui.PageConnections {
+		t.Fatal("did not open Connections")
+	}
+	frame := spinnerTickMsg{t: time.Unix(0, int64(spinnerTickInterval)), gen: m.spinGen}
+	next, cmd := m.Update(frame)
+	m = next.(Model)
+	if cmd == nil || !strings.Contains(normalizeRender(m.View().Content), "Core: ⠙ Loading…") {
+		t.Fatal("visible status bar stopped animating while core and subscription snapshots were pending")
+	}
+	for _, kind := range []session.EventKind{session.EventCore, session.EventSubscriptions} {
+		m.applySessionEvent(session.Event{Kind: kind})
+	}
+	_, cmd = m.Update(frame)
+	if cmd != nil {
+		t.Fatal("hidden page snapshots kept the status bar timer running after the visible fields settled")
+	}
+}
+
+func TestSnapshotLoading_ClosedSessionStopsStartupTimer(t *testing.T) {
+	m := NewModel()
+	m.setRefreshSession(session.New(nil, session.Options{}))
+	next, _ := m.Update(m.Init()())
+	next, _ = next.Update(sessionEventMsg{Open: false})
+	m = next.(Model)
+	_, cmd := m.Update(spinnerTickMsg{t: time.Unix(0, 0), gen: m.spinGen})
+	if cmd != nil {
+		t.Fatal("closed session kept scheduling startup frames")
 	}
 }
