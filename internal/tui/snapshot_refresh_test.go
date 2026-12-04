@@ -166,19 +166,39 @@ func TestSnapshotDiagnostics_NewResourceFailuresReachSystemSummary(t *testing.T)
 	}
 }
 
-func TestSnapshotLoading_StartupAnimatesVisibleIndicators(t *testing.T) {
-	m := NewModel()
-	m.width, m.height = 180, 45
+// Deliver the spinner start before applying the session event, as can happen
+// when Bubble Tea runs both Init commands concurrently.
+func startSnapshotAnimation(t *testing.T) Model {
+	t.Helper()
+	events := make(chan session.Event, 1)
+	events <- session.Event{Kind: session.EventConnected}
+	m := NewModelWithEvents(events)
 	m.setRefreshSession(session.New(nil, session.Options{}))
 	start := m.Init()
 	if start == nil {
 		t.Fatal("startup did not schedule animation before the first session event")
 	}
-	next, tick := m.Update(start())
-	m = next.(Model)
-	if tick == nil || !m.spinning {
-		t.Fatal("startup did not arm the spinner timer")
+	batch, ok := start().(tea.BatchMsg)
+	if !ok {
+		t.Fatal("expected startup to batch animation with the session read")
 	}
+	for _, command := range batch {
+		if msg, ok := command().(startSpinnerTickMsg); ok {
+			next, tick := m.Update(msg)
+			m = next.(Model)
+			if tick == nil || !m.spinning {
+				t.Fatal("startup did not arm the spinner timer")
+			}
+			return m
+		}
+	}
+	t.Fatal("startup batch omitted the spinner")
+	return m
+}
+
+func TestSnapshotLoading_StartupAnimatesVisibleIndicators(t *testing.T) {
+	m := startSnapshotAnimation(t)
+	m.width, m.height = 180, 45
 	for i := 1; i <= 2; i++ {
 		at := time.Unix(0, int64(i)*int64(spinnerTickInterval))
 		next, cmd := m.Update(spinnerTickMsg{t: at, gen: m.spinGen})
@@ -223,10 +243,8 @@ func TestSnapshotLoading_StatusBarKeepsAnimatingAwayFromOverview(t *testing.T) {
 }
 
 func TestSnapshotLoading_ClosedSessionStopsStartupTimer(t *testing.T) {
-	m := NewModel()
-	m.setRefreshSession(session.New(nil, session.Options{}))
-	next, _ := m.Update(m.Init()())
-	next, _ = next.Update(sessionEventMsg{Open: false})
+	m := startSnapshotAnimation(t)
+	next, _ := m.Update(sessionEventMsg{Open: false})
 	m = next.(Model)
 	_, cmd := m.Update(spinnerTickMsg{t: time.Unix(0, 0), gen: m.spinGen})
 	if cmd != nil {
