@@ -537,3 +537,22 @@ func TestConfigOverrides_NarrowControlsReportPreviewFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigOverrides_PreviewFailureDuringDiscardAndSaveShowsCause(t *testing.T) {
+	m := openOverrideTest(t, &overrideRecordingClient{previewFail: errors.New("broken fixture")}, 1)
+	m.SetSize(54, 14)
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
+	check := func(status string) {
+		t.Helper()
+		view := m.View()
+		if !strings.Contains(view, status) || !strings.Contains(view, "Preview failed · broken fixture") || strings.Contains(view, "Tab view details") {
+			t.Fatalf("incorrect preview feedback during %q:\n%s", status, view)
+		}
+	}
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	check("Discard changes?")
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	check("Working…")
+	runOverrideCmd(t, m, cmd)
+}

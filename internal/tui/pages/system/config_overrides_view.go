@@ -109,12 +109,12 @@ func (m *Model) overrideView() string {
 
 func (o *overrideUI) hiddenPreviewFailure() string {
 	switch {
-	case o.multiline():
-		return "Preview failed · Ctrl+P view details"
-	case o.edit != "" || o.choosingMode:
-		// These controls consume Tab. Show the cause directly while editing.
+	case o.confirmDiscard || o.saving || o.choosingMode || o.edit != "" && !o.multiline():
+		// Preview navigation is unavailable in these states.
 		summary, _, _ := strings.Cut(o.previewError, "\n")
 		return "Preview failed · " + diagnostics.EscapeTerminal(summary)
+	case o.multiline():
+		return "Preview failed · Ctrl+P view details"
 	default:
 		return "Preview failed · Tab view details"
 	}
