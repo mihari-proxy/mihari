@@ -28,6 +28,9 @@ func TestConfigOverrides_OpensDedicatedViewWithThreeEditors(t *testing.T) {
 			t.Fatalf("opening override page: missing %q", want)
 		}
 	}
+	if !strings.Contains(view, "╭") || !strings.Contains(view, "╯") {
+		t.Fatalf("override choices lack their section frame: %s", view)
+	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if m.HelpMode() == "config-overrides" {
 		t.Fatal("Escape did not return to System")
@@ -36,11 +39,12 @@ func TestConfigOverrides_OpensDedicatedViewWithThreeEditors(t *testing.T) {
 
 type overrideRecordingClient struct {
 	authRecordingClient
-	fail     error
-	lines    []protocol.OverridePreviewLine
-	saved    protocol.ConfigOverridesStatus
-	previews []protocol.ConfigOverridesPreviewRequest
-	writes   []protocol.ConfigOverridesUpdateRequest
+	fail        error
+	previewFail error
+	lines       []protocol.OverridePreviewLine
+	saved       protocol.ConfigOverridesStatus
+	previews    []protocol.ConfigOverridesPreviewRequest
+	writes      []protocol.ConfigOverridesUpdateRequest
 }
 
 func (c *overrideRecordingClient) ConfigOverrides(context.Context) (protocol.ConfigOverridesStatus, error) {
@@ -61,6 +65,9 @@ func (c *overrideRecordingClient) UpdateConfigOverrides(_ context.Context, kind 
 }
 func (c *overrideRecordingClient) PreviewConfigOverrides(_ context.Context, r protocol.ConfigOverridesPreviewRequest) (protocol.ConfigOverridesPreview, error) {
 	c.previews = append(c.previews, r)
+	if c.previewFail != nil {
+		return protocol.ConfigOverridesPreview{}, c.previewFail
+	}
 	if c.lines != nil {
 		return protocol.ConfigOverridesPreview{Revision: c.saved.Revision, Lines: c.lines}, nil
 	}
@@ -390,4 +397,162 @@ func TestConfigOverrides_FullAuthenticationPreviewPreservesRowTargets(t *testing
 	if len(m.auth.preview.Lines) != 2 || m.auth.preview.Lines[0].Target != "lab" || m.auth.preview.Lines[1].Target != "127.0.0.0/8" {
 		t.Fatalf("full preview lost target: %+v", m.auth.preview.Lines)
 	}
+}
+
+func TestConfigOverrides_EditorsUseRightPaneAndSwitchAtNarrowWidths(t *testing.T) {
+	for _, tc := range []struct {
+		category int
+		heading  string
+	}{{1, "DNS fields"}, {2, "Application order"}} {
+		m := openOverrideTest(t, &overrideRecordingClient{}, tc.category)
+		m.SetSize(122, 28)
+		view := m.View()
+		if lipgloss.Width(view) != 120 || lipgloss.Height(view) != 28 ||
+			!strings.Contains(view, tc.heading) || !strings.Contains(view, "Focused preview") ||
+			strings.Contains(view, m.FooterHints()) {
+			t.Fatalf("wide editor does not fill the shell or distinguish controls and preview:\n%s", view)
+		}
+		m.SetSize(54, 14)
+		if view := m.View(); !strings.Contains(view, tc.heading) || strings.Contains(view, "Focused preview") {
+			t.Fatalf("narrow controls: %s", view)
+		}
+		pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+		if view := m.View(); !strings.Contains(view, "Focused preview") || strings.Contains(view, tc.heading) ||
+			!strings.Contains(view, "nameserver: [fixture]") || lipgloss.Height(view) != 14 {
+			t.Fatalf("narrow preview: %s", view)
+		}
+	}
+}
+
+func TestConfigOverrides_DNSModePickerPreviewsOnlyAcceptedChoice(t *testing.T) {
+	c := &overrideRecordingClient{}
+	m := openOverrideTest(t, c, 1)
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if view := m.View(); !strings.Contains(view, "Choose mode") || !strings.Contains(view, "Remove field") {
+		t.Fatalf("missing DNS choices: %s", view)
+	}
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	if len(c.previews) != 1 || !strings.Contains(m.View(), "No changes") {
+		t.Fatal("browsing modes changed the draft")
+	}
+	for range 3 {
+		pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	}
+	pressOverride(t, m, tea.KeyPressMsg{Code: 'm'})
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	_, cmd := m.Update(tea.PasteMsg{Content: "fixture.test"})
+	runOverrideCmd(t, m, cmd)
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+	req := c.previews[len(c.previews)-1].DNS["nameserver"]
+	if req.Operation != "append" || !reflect.DeepEqual(req.Servers, []string{"fixture.test"}) || len(c.writes) != 0 {
+		t.Fatalf("wrong DNS draft: %+v", req)
+	}
+}
+
+func TestConfigOverrides_AddFragmentFromListAndCancelSource(t *testing.T) {
+	c := &overrideRecordingClient{saved: protocol.ConfigOverridesStatus{Config: protocol.ConfigOverrides{
+		Fragments: []protocol.OverrideFragment{{ID: "kept", Name: "Office", Enabled: true, YAML: "rules: []"}},
+	}}}
+	m := openOverrideTest(t, c, 2)
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if view := m.View(); !strings.Contains(view, "New fragment name") {
+		t.Fatalf("missing add form:\n%s", view)
+	}
+	_, cmd := m.Update(tea.PasteMsg{Content: "Travel"})
+	runOverrideCmd(t, m, cmd)
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if view := m.View(); !strings.Contains(view, "Edit YAML · Travel") {
+		t.Fatalf("missing named source editor:\n%s", view)
+	}
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	if view := m.View(); strings.Contains(view, "Travel") || !strings.Contains(view, "No changes") || len(c.writes) > 0 {
+		t.Fatalf("canceled creation left a draft fragment:\n%s", view)
+	}
+}
+
+func TestConfigOverrides_MultilineDraftGetsFullWidthAndRoundTripsPreview(t *testing.T) {
+	for _, width := range []int{120, 54} {
+		c := &overrideRecordingClient{saved: protocol.ConfigOverridesStatus{Config: protocol.ConfigOverrides{
+			Fragments: []protocol.OverrideFragment{{ID: "f", Name: "Office", Enabled: true}},
+		}}}
+		m := openOverrideTest(t, c, 2)
+		m.SetSize(width, 17)
+		pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+		source := "rule: " + strings.Repeat("x", width-22)
+		_, cmd := m.Update(tea.PasteMsg{Content: source})
+		runOverrideCmd(t, m, cmd)
+		if view := m.View(); !strings.Contains(view, source) || strings.Contains(view, "Focused preview") {
+			t.Fatalf("source lost its full-width viewport:\n%s", view)
+		}
+		pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyLeft})
+		pressOverride(t, m, tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl})
+		if view := m.View(); !strings.Contains(view, "Focused preview") || !strings.Contains(view, "nameserver: [fixture]") {
+			t.Fatalf("missing draft preview:\n%s", view)
+		}
+		pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+		pressOverride(t, m, tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl})
+		_, cmd = m.Update(tea.PasteMsg{Content: "!"})
+		runOverrideCmd(t, m, cmd)
+		pressOverride(t, m, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+		if len(c.writes) != 1 || c.writes[0].Fragments[0].YAML != source[:len(source)-1]+"!x" {
+			t.Fatal("preview navigation moved the source cursor or wrote prematurely")
+		}
+	}
+}
+
+func TestConfigOverrides_FragmentPreviewLabelsConsecutiveSourcesOnce(t *testing.T) {
+	c := &overrideRecordingClient{saved: protocol.ConfigOverridesStatus{Config: protocol.ConfigOverrides{
+		Fragments: []protocol.OverrideFragment{{ID: "dns", Name: "Office DNS", Enabled: true}},
+	}}}
+	for range 40 {
+		c.lines = append(c.lines, protocol.OverridePreviewLine{Text: "  - fixture", Source: "Office DNS"})
+	}
+	m := openOverrideTest(t, c, 2)
+	m.SetSize(90, 15)
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+	for _, key := range []rune{tea.KeyDown, tea.KeyPgDown} {
+		pressOverride(t, m, tea.KeyPressMsg{Code: key})
+		// One occurrence in the list and one in the visible range of YAML.
+		if got := strings.Count(m.View(), "Office DNS"); got != 2 {
+			t.Fatalf("source displayed %d times:\n%s", got, m.View())
+		}
+	}
+}
+
+func TestConfigOverrides_NarrowControlsReportPreviewFailure(t *testing.T) {
+	for _, category := range []int{1, 2} {
+		m := openOverrideTest(t, &overrideRecordingClient{previewFail: errors.New("broken fixture")}, category)
+		m.SetSize(54, 14)
+		if view := m.View(); !strings.Contains(view, "Preview failed · Tab view details") {
+			t.Fatalf("missing preview failure in category %d:\n%s", category, view)
+		}
+		pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+		if view := m.View(); !strings.Contains(view, "broken fixture") {
+			t.Fatalf("missing cause in preview:\n%s", view)
+		}
+	}
+}
+
+func TestConfigOverrides_PreviewFailureDuringDiscardAndSaveShowsCause(t *testing.T) {
+	m := openOverrideTest(t, &overrideRecordingClient{previewFail: errors.New("broken fixture")}, 1)
+	m.SetSize(54, 14)
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
+	check := func(status string) {
+		t.Helper()
+		view := m.View()
+		if !strings.Contains(view, status) || !strings.Contains(view, "Preview failed · broken fixture") || strings.Contains(view, "Tab view details") {
+			t.Fatalf("incorrect preview feedback during %q:\n%s", status, view)
+		}
+	}
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	check("Discard changes?")
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	check("Working…")
+	runOverrideCmd(t, m, cmd)
 }

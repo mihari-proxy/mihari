@@ -25,7 +25,8 @@ type overrideClient interface {
 type overrideUI struct {
 	importedSaveID                                                   string
 	open, loaded, saving, full, reveal, previewFocus, confirmDiscard bool
-	reloading                                                        bool
+	reloading, choosingMode                                          bool
+	modeIndex                                                        int
 	display                                                          overridePreviewDisplay
 	category                                                         string
 	menu, selected, top                                              int
@@ -39,6 +40,7 @@ type overrideUI struct {
 	edit                                                             string
 	input                                                            textarea.Model
 	yamlRaw                                                          string
+	newFragment                                                      *protocol.OverrideFragment
 }
 
 var overrideEditors = []string{"Authentication", "DNS Override", "YAML fragments"}
@@ -319,7 +321,30 @@ func (m *Model) updateOverrides(msg tea.Msg) tea.Cmd {
 		o.display = overridePreviewDisplay{}
 		return m.refreshOverridePreview()
 	}
+	if o.choosingMode {
+		options := dnsChoices(dnsFields[o.selected])
+		switch k {
+		case "esc":
+			o.choosingMode = false
+		case "up":
+			o.modeIndex = max(0, o.modeIndex-1)
+		case "down":
+			o.modeIndex = min(len(options)-1, o.modeIndex+1)
+		case "enter":
+			o.choosingMode = false
+			return m.setDNSChoice(options[o.modeIndex])
+		}
+		return nil
+	}
 	if o.edit != "" {
+		if o.multiline() && (k == "ctrl+p" || o.previewFocus && k == "esc") {
+			o.previewFocus = !o.previewFocus
+			return nil
+		}
+		if o.previewFocus {
+			m.scrollOverridePreview(k)
+			return nil
+		}
 		return m.updateOverrideInput(msg)
 	}
 	if !ok {
@@ -343,21 +368,12 @@ func (m *Model) updateOverrides(msg tea.Msg) tea.Cmd {
 		return nil
 	}
 	if o.previewFocus {
-		switch k {
-		case "up":
-			o.top = max(0, o.top-1)
-		case "down":
-			o.top++
-		case "pgup":
-			o.top = max(0, o.top-max(1, m.height/2))
-		case "pgdown":
-			o.top += max(1, m.height/2)
-		}
+		m.scrollOverridePreview(k)
 		return nil
 	}
 	count := len(dnsFields)
 	if o.category == "fragments" {
-		count = len(o.draft.Fragments)
+		count = len(o.draft.Fragments) + 2 // Add and Import follow the ordered fragments.
 	}
 	switch k {
 	case "up":
@@ -371,6 +387,26 @@ func (m *Model) updateOverrides(msg tea.Msg) tea.Cmd {
 		return m.editDNSField(k)
 	}
 	return m.editFragment(k)
+}
+
+func (o *overrideUI) multiline() bool {
+	return o.edit == "YAML" || o.edit == "servers"
+}
+
+func (m *Model) scrollOverridePreview(key string) {
+	o := &m.overrides
+	_, _, height := m.overridePaneDimensions()
+	page := max(1, height-2)
+	switch key {
+	case "up":
+		o.top = max(0, o.top-1)
+	case "down":
+		o.top++
+	case "pgup":
+		o.top = max(0, o.top-page)
+	case "pgdown":
+		o.top += page
+	}
 }
 
 func dnsBool(key string) bool { return key == "enable" || key == "ipv6" || key == "respect-rules" }
@@ -401,39 +437,47 @@ func (m *Model) editDNSField(k string) tea.Cmd {
 	o := &m.overrides
 	field := dnsFields[o.selected]
 	v := o.draft.DNS[field]
+	options := dnsChoices(field)
+	index := max(0, slices.Index(options, dnsChoice(v)))
 	switch k {
-	case "left", "right", "enter":
-		options := dnsChoices(field)
-		if k == "enter" && !dnsBool(field) && field != "enhanced-mode" {
+	case "enter":
+		if !dnsBool(field) && field != "enhanced-mode" {
 			return m.beginOverrideInput("servers", strings.Join(v.Servers, "\n"))
 		}
-		delta := 1
-		if k == "left" {
-			delta = -1
-		}
-		i := slices.Index(options, dnsChoice(v))
-		next := options[(i+delta+len(options))%len(options)]
-		if o.draft.DNS == nil {
-			o.draft.DNS = make(map[string]protocol.DNSFieldOverride)
-		}
-		switch next {
-		case "inherit":
-			delete(o.draft.DNS, field)
-			if len(o.draft.DNS) == 0 {
-				o.draft.DNS = nil
-			}
-		case "true", "false":
-			b := next == "true"
-			o.draft.DNS[field] = protocol.DNSFieldOverride{Operation: "set", Bool: &b}
-		case "fake-ip", "redir-host", "normal":
-			o.draft.DNS[field] = protocol.DNSFieldOverride{Operation: "set", Mode: next}
-		case "delete":
-			o.draft.DNS[field] = protocol.DNSFieldOverride{Operation: "delete"}
-		default:
-			o.draft.DNS[field] = protocol.DNSFieldOverride{Operation: next, Servers: v.Servers}
-		}
-		o.notice = ""
-		return m.refreshOverridePreview()
+		fallthrough
+	case "m":
+		o.choosingMode, o.modeIndex = true, index
+	case "left":
+		return m.setDNSChoice(options[(index+len(options)-1)%len(options)])
+	case "right":
+		return m.setDNSChoice(options[(index+1)%len(options)])
 	}
 	return nil
+}
+
+func (m *Model) setDNSChoice(next string) tea.Cmd {
+	o := &m.overrides
+	field := dnsFields[o.selected]
+	v := o.draft.DNS[field]
+	if o.draft.DNS == nil {
+		o.draft.DNS = make(map[string]protocol.DNSFieldOverride)
+	}
+	switch next {
+	case "inherit":
+		delete(o.draft.DNS, field)
+		if len(o.draft.DNS) == 0 {
+			o.draft.DNS = nil
+		}
+	case "true", "false":
+		b := next == "true"
+		o.draft.DNS[field] = protocol.DNSFieldOverride{Operation: "set", Bool: &b}
+	case "fake-ip", "redir-host", "normal":
+		o.draft.DNS[field] = protocol.DNSFieldOverride{Operation: "set", Mode: next}
+	case "delete":
+		o.draft.DNS[field] = protocol.DNSFieldOverride{Operation: "delete"}
+	default:
+		o.draft.DNS[field] = protocol.DNSFieldOverride{Operation: next, Servers: v.Servers}
+	}
+	o.notice = ""
+	return m.refreshOverridePreview()
 }
