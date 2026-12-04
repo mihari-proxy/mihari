@@ -97,10 +97,27 @@ func (m *Model) overrideView() string {
 		default:
 			body = m.overrideControls(left, height)
 		}
-		body += "\n" + m.theme.Muted.Render(strings.Repeat("─", width)) + "\n" + ui.TruncateVisible(m.overrideStatusLine(), width)
+		rule := m.theme.Muted.Render(strings.Repeat("─", width))
+		if right == 0 && !o.previewFocus && o.previewError != "" {
+			rule = m.theme.Danger.Render(ui.TruncateVisible(o.hiddenPreviewFailure(), width))
+		}
+		body += "\n" + rule + "\n" + ui.TruncateVisible(m.overrideStatusLine(), width)
 	}
 	frame := ui.RenderBorderedSection(m.theme, title, body, inner)
 	return strings.Join(ui.SliceLines(strings.Split(frame, "\n"), 0, m.height), "\n")
+}
+
+func (o *overrideUI) hiddenPreviewFailure() string {
+	switch {
+	case o.multiline():
+		return "Preview failed · Ctrl+P view details"
+	case o.edit != "" || o.choosingMode:
+		// These controls consume Tab. Show the cause directly while editing.
+		summary, _, _ := strings.Cut(o.previewError, "\n")
+		return "Preview failed · " + diagnostics.EscapeTerminal(summary)
+	default:
+		return "Preview failed · Tab view details"
+	}
 }
 
 func (m *Model) overrideStatusLine() string {
@@ -114,8 +131,6 @@ func (m *Model) overrideStatusLine() string {
 		return diagnostics.EscapeTerminal(o.notice)
 	case o.multiline() && o.previewFocus:
 		return "Read-only preview · Ctrl+P return to draft"
-	case o.multiline() && o.previewError != "":
-		return "Preview failed · Ctrl+P view details"
 	case o.edit != "":
 		return "Editing draft"
 	case !reflect.DeepEqual(o.draft, o.status.Config):

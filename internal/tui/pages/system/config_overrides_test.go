@@ -39,11 +39,12 @@ func TestConfigOverrides_OpensDedicatedViewWithThreeEditors(t *testing.T) {
 
 type overrideRecordingClient struct {
 	authRecordingClient
-	fail     error
-	lines    []protocol.OverridePreviewLine
-	saved    protocol.ConfigOverridesStatus
-	previews []protocol.ConfigOverridesPreviewRequest
-	writes   []protocol.ConfigOverridesUpdateRequest
+	fail        error
+	previewFail error
+	lines       []protocol.OverridePreviewLine
+	saved       protocol.ConfigOverridesStatus
+	previews    []protocol.ConfigOverridesPreviewRequest
+	writes      []protocol.ConfigOverridesUpdateRequest
 }
 
 func (c *overrideRecordingClient) ConfigOverrides(context.Context) (protocol.ConfigOverridesStatus, error) {
@@ -64,6 +65,9 @@ func (c *overrideRecordingClient) UpdateConfigOverrides(_ context.Context, kind 
 }
 func (c *overrideRecordingClient) PreviewConfigOverrides(_ context.Context, r protocol.ConfigOverridesPreviewRequest) (protocol.ConfigOverridesPreview, error) {
 	c.previews = append(c.previews, r)
+	if c.previewFail != nil {
+		return protocol.ConfigOverridesPreview{}, c.previewFail
+	}
 	if c.lines != nil {
 		return protocol.ConfigOverridesPreview{Revision: c.saved.Revision, Lines: c.lines}, nil
 	}
@@ -516,6 +520,20 @@ func TestConfigOverrides_FragmentPreviewLabelsConsecutiveSourcesOnce(t *testing.
 		// One occurrence in the list and one in the visible range of YAML.
 		if got := strings.Count(m.View(), "Office DNS"); got != 2 {
 			t.Fatalf("source displayed %d times:\n%s", got, m.View())
+		}
+	}
+}
+
+func TestConfigOverrides_NarrowControlsReportPreviewFailure(t *testing.T) {
+	for _, category := range []int{1, 2} {
+		m := openOverrideTest(t, &overrideRecordingClient{previewFail: errors.New("broken fixture")}, category)
+		m.SetSize(54, 14)
+		if view := m.View(); !strings.Contains(view, "Preview failed · Tab view details") {
+			t.Fatalf("missing preview failure in category %d:\n%s", category, view)
+		}
+		pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+		if view := m.View(); !strings.Contains(view, "broken fixture") {
+			t.Fatalf("missing cause in preview:\n%s", view)
 		}
 	}
 }
