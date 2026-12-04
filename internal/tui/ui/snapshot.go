@@ -1,5 +1,15 @@
 package ui
 
+import "time"
+
+// SnapshotClock gives the visible page the shell's current animation frame.
+type SnapshotClock struct {
+	at time.Time
+}
+
+// SetSnapshotTime updates the presentation clock without changing resource state.
+func (c *SnapshotClock) SetSnapshotTime(at time.Time) { c.at = at }
+
 // SnapshotState distinguishes an unobserved resource from a confirmed empty one.
 type SnapshotState struct {
 	Loaded  bool
@@ -7,13 +17,13 @@ type SnapshotState struct {
 	Failure string
 }
 
-// Placeholder uses an empty-state label only after a successful observation.
-func (s SnapshotState) Placeholder(empty string) string {
+// Placeholder renders the pending indicator until a resource settles.
+func (c SnapshotClock) Placeholder(theme Theme, s SnapshotState, empty string) string {
 	if s.Failure != "" {
 		return "Unavailable: " + s.Failure
 	}
 	if !s.Loaded {
-		return "⠋ Loading…"
+		return RenderPendingLabel(theme, c.at, LoadingLabel)
 	}
 	return empty
 }

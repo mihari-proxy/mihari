@@ -49,6 +49,7 @@ var _ interface{ Err() error } = mutationDoneMsg{}
 
 // Model is the Web GUI lifecycle page.
 type Model struct {
+	ui.SnapshotClock
 	snapshotStates             map[string]ui.SnapshotState
 	sharedRefresh              func(bool) tea.Cmd
 	checkVersionsAfterSnapshot bool
@@ -522,7 +523,7 @@ func (m *Model) ObserveStatus(status protocol.WebGUIStatus) tea.Cmd {
 
 func (m *Model) snapshotPlaceholder(resource, empty string) string {
 	if state, ok := m.snapshotStates[resource]; ok {
-		return state.Placeholder(empty)
+		return m.Placeholder(m.theme, state, empty)
 	}
 	return empty
 }

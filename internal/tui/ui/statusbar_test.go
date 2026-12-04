@@ -352,7 +352,7 @@ func TestStatusBar_UnknownRatesKeepFixedSlots(t *testing.T) {
 	}
 }
 func TestSnapshotPlaceholder_FailureAfterEmptySuccess(t *testing.T) {
-	if got := (SnapshotState{Loaded: true, Failure: "fixture failure"}).Placeholder("empty"); !strings.Contains(got, "fixture failure") {
+	if got := (SnapshotClock{}).Placeholder(DefaultTheme(), SnapshotState{Loaded: true, Failure: "fixture failure"}, "empty"); !strings.Contains(got, "fixture failure") {
 		t.Fatal(got)
 	}
 }

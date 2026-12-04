@@ -50,6 +50,7 @@ type Snapshot struct {
 }
 
 type Model struct {
+	ui.SnapshotClock
 	width    int
 	height   int
 	snapshot Snapshot
@@ -83,7 +84,7 @@ func (m *Model) View() string {
 
 	subscription := renderActiveSubscription(m.snapshot.Subscriptions, m.snapshot.Stale)
 	if m.snapshot.TrackLoading && !m.snapshot.SubscriptionState.Loaded {
-		subscription = m.snapshot.SubscriptionState.Placeholder("")
+		subscription = m.Placeholder(m.theme, m.snapshot.SubscriptionState, "")
 	}
 	webGUI := m.renderWebGUICard()
 
@@ -156,7 +157,7 @@ func (m *Model) View() string {
 func (m *Model) renderCoreCard(inner int) string {
 	coreStatusRaw := valueOr(m.snapshot.Core.Status, ui.UnknownLabel)
 	if m.snapshot.TrackLoading && !m.snapshot.CoreState.Loaded {
-		coreStatusRaw = m.snapshot.CoreState.Placeholder("")
+		coreStatusRaw = m.Placeholder(m.theme, m.snapshot.CoreState, "")
 	}
 	coreTone := ui.ClassifyStatusTone(coreStatusRaw)
 	if m.snapshot.Stale {
@@ -256,7 +257,7 @@ func wrapStatusDot(theme ui.Theme, tone ui.StatusTone, text string, valueWidth i
 // browser sessions once the daemon supplies a WebGUI snapshot (design G5).
 func (m *Model) renderWebGUICard() string {
 	if m.snapshot.TrackLoading && !m.snapshot.WebGUIState.Loaded && m.snapshot.WebGUIState.Failure != "not supported" {
-		return m.snapshot.WebGUIState.Placeholder("")
+		return m.Placeholder(m.theme, m.snapshot.WebGUIState, "")
 	}
 	status := m.snapshot.WebGUI
 	if status == nil {
@@ -553,13 +554,13 @@ func padRightTime(left string, at time.Time, width int) string {
 
 func (m *Model) systemProxyLabel() string {
 	if m.snapshot.TrackLoading && !m.snapshot.SystemProxyState.Loaded && m.snapshot.SystemProxyState.Failure != "not supported" {
-		return m.snapshot.SystemProxyState.Placeholder("")
+		return m.Placeholder(m.theme, m.snapshot.SystemProxyState, "")
 	}
 	return formatSysProxyValue(m.theme, m.snapshot)
 }
 func (m *Model) tunLabel() string {
 	if m.snapshot.TrackLoading && !m.snapshot.TUNState.Loaded && m.snapshot.TUNState.Failure != "not supported" {
-		return m.snapshot.TUNState.Placeholder("")
+		return m.Placeholder(m.theme, m.snapshot.TUNState, "")
 	}
 	return formatTunValue(m.theme, m.snapshot)
 }

@@ -296,7 +296,7 @@ func (model Model) snapshotBanner() string {
 		pending = pending || state.Pending
 	}
 	if pending {
-		return model.theme.Muted.Render("⠋ Fetching…")
+		return ui.RenderPendingLabel(model.theme, model.now, ui.LoadFetchingLabel+"…")
 	}
 	return ""
 }
@@ -340,6 +340,9 @@ func (model *Model) applySharedWebGUI(status protocol.WebGUIStatus) tea.Cmd {
 	return nil
 }
 func (model Model) viewSnapshotBody(page ui.Page) string {
+	if clock, ok := page.(interface{ SetSnapshotTime(time.Time) }); ok {
+		clock.SetSnapshotTime(model.now)
+	}
 	body := page.View()
 	if banner := model.snapshotBanner(); banner != "" {
 		body = banner + "\n" + body
