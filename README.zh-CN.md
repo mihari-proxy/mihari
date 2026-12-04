@@ -324,6 +324,8 @@ Mihari 是一个独立项目,与 mihomo 项目或 MetaCubeX 无关联,也不受�
 
 进入 **System → Configuration Overrides**，选择 Authentication、DNS 或 YAML 片段。Authentication 与 **Ports & Authentication** 共用同一个编辑器。订阅缺少 DNS 时，可将 `enable` 设为开启，填写 `nameserver`，查看右侧 DNS 配置后保存。其余六项为 `ipv6`、`enhanced-mode`、`default-nameserver`、`proxy-server-nameserver`、`respect-rules`、`fallback`。每项均可沿用已有配置；列表还可替换、追加、按值移除或删除整个字段。
 
+宽屏并排显示列表和只读预览，窄屏按 **Tab** 切换。在 DNS 字段上按 **m** 查看可选操作，在解析器列表上按 **Enter** 逐行编辑。片段列表可用方向键选中 **Add fragment** 或 **Import file**，再按 **Enter**。编辑 YAML 原文或解析器列表时，输入区占满右侧宽度。**Ctrl+P** 查看草稿预览，再按一次回到原光标位置。**Tab** 接受本次输入并返回草稿，**Esc** 取消本次输入，**Ctrl+S** 保存当前类别。
+
 启用的 YAML 片段按列表顺序作用于当前订阅，再应用显式填写的表单和 Mihari 托管设置。新增或从文件导入片段后可编辑原文，保存时统一应用整份列表。普通映射递归合并，列表和标量整体替换。下面的片段保留其他 DNS 字段，替换域名策略表，再依书写顺序调整解析器列表。
 
 ```yaml

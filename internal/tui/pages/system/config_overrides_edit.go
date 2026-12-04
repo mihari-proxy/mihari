@@ -24,7 +24,13 @@ func (m *Model) editFragment(k string) tea.Cmd {
 	case "i":
 		return m.beginOverrideInput("import path", "")
 	}
-	if len(o.draft.Fragments) == 0 {
+	if o.selected >= len(o.draft.Fragments) {
+		if k == "enter" {
+			if o.selected == len(o.draft.Fragments) {
+				return m.beginOverrideInput("new name", "")
+			}
+			return m.beginOverrideInput("import path", "")
+		}
 		return nil
 	}
 	f := &o.draft.Fragments[o.selected]
@@ -58,23 +64,33 @@ func (m *Model) editFragment(k string) tea.Cmd {
 func (m *Model) beginOverrideInput(field, value string) tea.Cmd {
 	o := &m.overrides
 	o.edit = field
+	o.notice = ""
 	o.input = textarea.New()
 	o.input.Prompt = ""
-	o.input.ShowLineNumbers = false
+	o.input.ShowLineNumbers = field == "YAML"
 	o.input.MaxHeight = 0
 	o.input.MaxWidth = 0
-	width, height := m.overridePaneDimensions()
-	o.input.SetWidth(width)
-	o.input.SetHeight(max(1, height-2))
-	if field != "YAML" && field != "servers" {
-		o.input.SetHeight(1)
-	}
+	m.resizeOverrideInput()
 	if field == "YAML" {
 		o.yamlRaw = value
 		value = yamlEditorDisplay(value)
 	}
 	o.input.SetValue(value)
 	return o.input.Focus()
+}
+
+func (m *Model) resizeOverrideInput() {
+	o := &m.overrides
+	if o.edit == "" {
+		return
+	}
+	width, _, height := m.overridePaneDimensions()
+	o.input.SetWidth(width)
+	if o.edit == "YAML" || o.edit == "servers" {
+		o.input.SetHeight(max(1, height-1))
+	} else {
+		o.input.SetHeight(1)
+	}
 }
 
 func (m *Model) inputDraft() protocol.ConfigOverrides {
@@ -85,7 +101,13 @@ func (m *Model) inputDraft() protocol.ConfigOverrides {
 	}
 	switch o.edit {
 	case "YAML":
-		draft.Fragments[o.selected].YAML = o.yamlRaw
+		if o.newFragment != nil {
+			f := *o.newFragment
+			f.YAML = o.yamlRaw
+			draft.Fragments = append(draft.Fragments, f)
+		} else {
+			draft.Fragments[o.selected].YAML = o.yamlRaw
+		}
 	case "name":
 		draft.Fragments[o.selected].Name = o.input.Value()
 	case "servers":
@@ -113,6 +135,8 @@ func (m *Model) updateOverrideInput(msg tea.Msg) tea.Cmd {
 	if key, ok := msg.(tea.KeyPressMsg); ok {
 		switch key.String() {
 		case "esc":
+			o.newFragment = nil
+			o.notice = ""
 			o.edit = ""
 			return m.refreshOverridePreview()
 		case "ctrl+s", "tab", "enter":
@@ -131,11 +155,14 @@ func (m *Model) updateOverrideInput(msg tea.Msg) tea.Cmd {
 				return m.importOverride(value)
 			}
 			if field == "new name" {
-				o.draft.Fragments = append(o.draft.Fragments, protocol.OverrideFragment{ID: m.newOperationID(), Name: value, Enabled: true})
-				o.selected = len(o.draft.Fragments) - 1
-				return m.beginOverrideInput("YAML", "")
+				o.newFragment = &protocol.OverrideFragment{ID: m.newOperationID(), Name: value, Enabled: true}
+				return tea.Batch(m.beginOverrideInput("YAML", ""), m.refreshOverridePreview())
 			}
 			o.draft = m.inputDraft()
+			if o.newFragment != nil {
+				o.selected = len(o.draft.Fragments) - 1
+				o.newFragment = nil
+			}
 			o.edit = ""
 			o.notice = ""
 			if key.String() == "ctrl+s" {

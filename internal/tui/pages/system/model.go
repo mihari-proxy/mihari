@@ -689,6 +689,7 @@ func (m *Model) SetContentFocused(focused bool) { m.contentFocused = focused }
 
 func (m *Model) SetSize(width, height int) {
 	m.width, m.height = width, height
+	m.resizeOverrideInput()
 	m.ensureFocusVisible()
 }
 
