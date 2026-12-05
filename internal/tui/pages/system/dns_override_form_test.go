@@ -68,6 +68,12 @@ func TestDNSOverride_FooterSaveAndCancelFollowFieldNavigation(t *testing.T) {
 		t.Fatal("Cancel did not protect the draft")
 	}
 	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	pressOverride(t, m, tea.KeyPressMsg{Code: 'm'})
+	if !strings.Contains(m.View(), "Choose mode") {
+		t.Fatal("Keep editing did not return focus to the field")
+	}
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
 	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
 	pressOverride(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if len(c.writes) != 1 || c.writes[0].DNS["enable"].Bool == nil || !*c.writes[0].DNS["enable"].Bool {
@@ -77,5 +83,20 @@ func TestDNSOverride_FooterSaveAndCancelFollowFieldNavigation(t *testing.T) {
 	if !strings.Contains(m.View(), "Choose mode") {
 		t.Fatal("successful save did not return focus to the field")
 	}
+}
 
+func TestDNSOverride_LegendMatchesPreviewScope(t *testing.T) {
+	c := &overrideRecordingClient{lines: []protocol.OverridePreviewLine{{Field: "dns.enable", Source: "Office", Text: "enable: true"}}}
+	m := openOverrideTest(t, c, 1)
+	if view := ansi.Strip(m.View()); !strings.Contains(view, "Read-only YAML") || strings.Contains(view, "Passwords masked") {
+		t.Fatalf("focused DNS legend: %s", view)
+	}
+	pressOverride(t, m, tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl})
+	if !strings.Contains(m.View(), "Passwords masked") {
+		t.Fatal("missing full-preview masking state")
+	}
+	pressOverride(t, m, tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	if !strings.Contains(m.View(), "Passwords visible") {
+		t.Fatal("missing full-preview reveal state")
+	}
 }

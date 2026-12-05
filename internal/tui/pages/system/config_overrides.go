@@ -306,6 +306,7 @@ func (m *Model) updateOverrides(msg tea.Msg) tea.Cmd {
 			return m.exitOverrideEditor()
 		case "n", "esc":
 			o.confirmDiscard = false
+			o.dnsAction = ""
 		}
 		return nil
 	}

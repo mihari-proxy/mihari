@@ -357,10 +357,13 @@ func (m *Model) overridePreviewView(width, height int) string {
 		if o.reveal {
 			visibility = "Passwords visible"
 		}
+		if o.category == "dns" && !o.full {
+			visibility = "Read-only YAML"
+		}
 		note := visibility + " · + added · − removed"
 		if o.category == "dns" {
 			legend = m.theme.Muted.Render(ui.TruncateVisible(note, width))
-			note = "Read-only YAML"
+			note = "Field · dns." + dnsFields[o.selected].key
 		}
 		visible = append(visible, m.theme.Muted.Render(ui.TruncateVisible(note, width)))
 	}
