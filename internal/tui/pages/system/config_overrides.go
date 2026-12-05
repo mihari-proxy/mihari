@@ -23,9 +23,10 @@ type overrideClient interface {
 }
 
 type overrideUI struct {
+	dnsAction                                                        string
 	importedSaveID                                                   string
 	open, loaded, saving, full, reveal, previewFocus, confirmDiscard bool
-	reloading, choosingMode                                          bool
+	reloading, choosingMode, locateDNS                               bool
 	modeIndex                                                        int
 	display                                                          overridePreviewDisplay
 	category                                                         string
@@ -44,7 +45,6 @@ type overrideUI struct {
 }
 
 var overrideEditors = []string{"Authentication", "DNS Override", "YAML fragments"}
-var dnsFields = []string{"enable", "ipv6", "enhanced-mode", "nameserver", "default-nameserver", "proxy-server-nameserver", "respect-rules", "fallback"}
 
 type overrideStatusMsg struct {
 	epoch  uint64
@@ -311,6 +311,7 @@ func (m *Model) updateOverrides(msg tea.Msg) tea.Cmd {
 	switch k {
 	case "ctrl+o":
 		o.full = !o.full
+		o.locateDNS = o.category == "dns"
 		o.top = 0
 		o.preview = nil
 		o.display = overridePreviewDisplay{}
@@ -322,7 +323,7 @@ func (m *Model) updateOverrides(msg tea.Msg) tea.Cmd {
 		return m.refreshOverridePreview()
 	}
 	if o.choosingMode {
-		options := dnsChoices(dnsFields[o.selected])
+		options := dnsChoices(dnsFields[o.selected].key)
 		switch k {
 		case "esc":
 			o.choosingMode = false
@@ -339,6 +340,7 @@ func (m *Model) updateOverrides(msg tea.Msg) tea.Cmd {
 	if o.edit != "" {
 		if o.multiline() && (k == "ctrl+p" || o.previewFocus && k == "esc") {
 			o.previewFocus = !o.previewFocus
+			o.locateDNS = o.category == "dns" && o.previewFocus
 			return nil
 		}
 		if o.previewFocus {
@@ -349,6 +351,35 @@ func (m *Model) updateOverrides(msg tea.Msg) tea.Cmd {
 	}
 	if !ok {
 		return nil
+	}
+	if o.category == "dns" && o.loaded && !o.previewFocus {
+		if o.dnsAction != "" {
+			switch k {
+			case "enter":
+				if o.dnsAction == "cancel" {
+					k = "esc"
+				} else {
+					k = "ctrl+s"
+				}
+			case "up":
+				o.dnsAction = ""
+				return nil
+			case "left":
+				o.dnsAction = "cancel"
+				return nil
+			case "right", "down":
+				o.dnsAction = "save"
+				return nil
+			case "tab", "shift+tab":
+				o.dnsAction = ""
+			case "ctrl+s", "esc":
+			default:
+				return nil
+			}
+		} else if k == "down" && o.selected == len(dnsFields)-1 {
+			o.dnsAction = "cancel"
+			return nil
+		}
 	}
 	if k == "esc" {
 		if o.loaded && !reflect.DeepEqual(o.draft, o.status.Config) {
@@ -365,6 +396,7 @@ func (m *Model) updateOverrides(msg tea.Msg) tea.Cmd {
 		return m.saveOverrides()
 	case "tab", "shift+tab":
 		o.previewFocus = !o.previewFocus
+		o.locateDNS = o.category == "dns" && o.previewFocus
 		return nil
 	}
 	if o.previewFocus {
@@ -406,7 +438,10 @@ func (m *Model) scrollOverridePreview(key string) {
 		o.top = max(0, o.top-page)
 	case "pgdown":
 		o.top += page
+	default:
+		return
 	}
+	o.locateDNS = false
 }
 
 func dnsBool(key string) bool { return key == "enable" || key == "ipv6" || key == "respect-rules" }
@@ -435,7 +470,7 @@ func dnsChoice(v protocol.DNSFieldOverride) string {
 
 func (m *Model) editDNSField(k string) tea.Cmd {
 	o := &m.overrides
-	field := dnsFields[o.selected]
+	field := dnsFields[o.selected].key
 	v := o.draft.DNS[field]
 	options := dnsChoices(field)
 	index := max(0, slices.Index(options, dnsChoice(v)))
@@ -457,7 +492,7 @@ func (m *Model) editDNSField(k string) tea.Cmd {
 
 func (m *Model) setDNSChoice(next string) tea.Cmd {
 	o := &m.overrides
-	field := dnsFields[o.selected]
+	field := dnsFields[o.selected].key
 	v := o.draft.DNS[field]
 	if o.draft.DNS == nil {
 		o.draft.DNS = make(map[string]protocol.DNSFieldOverride)

@@ -111,7 +111,7 @@ func (m *Model) inputDraft() protocol.ConfigOverrides {
 	case "name":
 		draft.Fragments[o.selected].Name = o.input.Value()
 	case "servers":
-		key := dnsFields[o.selected]
+		key := dnsFields[o.selected].key
 		value := draft.DNS[key]
 		if value.Operation == "" || value.Operation == "delete" {
 			value.Operation = "set"
