@@ -45,7 +45,14 @@ func (m *Model) overrideHint() string {
 		return "↑/↓ scroll · PgUp/PgDn page · Tab edit · " + toggle
 	}
 	if o.category == "dns" {
-		return "Tab preview  ↑/↓ field  Enter edit  m choose mode  ←/→ change  Ctrl+S save  " + toggle
+		if o.dnsAction != "" {
+			return "←/→ action  Enter confirm  ↑ fields  Tab preview"
+		}
+		edit := "Enter choose mode"
+		if key := dnsFields[o.selected].key; !dnsBool(key) && key != "enhanced-mode" {
+			edit = "Enter edit resolvers  m choose mode"
+		}
+		return "Tab preview  ↑/↓ field  " + edit + "  ←/→ change  Ctrl+S save  " + toggle
 	}
 	return "Tab preview  ↑/↓ select  Enter open  a add  i import  Ctrl+S save  " + toggle
 }
@@ -55,10 +62,16 @@ func (m *Model) overrideHint() string {
 func (m *Model) overridePaneDimensions() (controls, preview, height int) {
 	width := ui.SectionTextWidth(ui.FullSectionInner(m.layoutWidth()))
 	height = max(1, m.height-4) // frame, action bar, and rule above the bar
+	if m.overrides.category == "dns" && m.height >= 10 {
+		height -= 2 // header and its separator
+	}
 	if width < 82 || m.overrides.multiline() {
 		return width, 0, height
 	}
 	controls = max(34, width*2/5)
+	if m.overrides.category == "dns" {
+		controls = (width - 3) / 2
+	}
 	return controls, width - controls - 3, height
 }
 
@@ -101,7 +114,17 @@ func (m *Model) overrideView() string {
 		if right == 0 && !o.previewFocus && o.previewError != "" {
 			rule = m.theme.Danger.Render(ui.TruncateVisible(o.hiddenPreviewFailure(), width))
 		}
-		body += "\n" + rule + "\n" + ui.TruncateVisible(m.overrideStatusLine(), width)
+		footer := m.overrideStatusLine()
+		if o.category == "dns" && m.height >= 10 {
+			status := ui.TruncateVisible(footer, max(1, width-14))
+			header := m.theme.Title.Render("DNS Override") + strings.Repeat(" ", max(1, width-12-lipgloss.Width(status))) + m.theme.Muted.Render(status)
+			title = "Configuration Overrides"
+			body = header + "\n" + m.theme.Muted.Render(strings.Repeat("─", width)) + "\n" + body
+			footer = m.dnsFormActions()
+		} else if o.dnsAction != "" && !o.confirmDiscard && !o.saving && o.notice == "" {
+			footer = m.dnsFormActions()
+		}
+		body += "\n" + rule + "\n" + ui.TruncateVisible(footer, width)
 	}
 	frame := ui.RenderBorderedSection(m.theme, title, body, inner)
 	return strings.Join(ui.SliceLines(strings.Split(frame, "\n"), 0, m.height), "\n")
@@ -134,21 +157,16 @@ func (m *Model) overrideStatusLine() string {
 	case o.edit != "":
 		return "Editing draft"
 	case !reflect.DeepEqual(o.draft, o.status.Config):
+		if o.category == "dns" && m.height >= 10 {
+			return "Unsaved changes"
+		}
 		return "Unsaved changes · Ctrl+S save · Esc cancel"
 	default:
+		if o.category == "dns" && m.height >= 10 {
+			return "No changes"
+		}
 		return "No changes · Esc back"
 	}
-}
-
-var dnsFieldHelp = map[string]string{
-	"enable":                  "Enable or disable the DNS resolver.",
-	"ipv6":                    "Allow the resolver to return IPv6 addresses.",
-	"enhanced-mode":           "Choose how the resolver handles proxy lookups.",
-	"nameserver":              "Resolvers used for ordinary DNS queries.",
-	"default-nameserver":      "Resolvers used to look up DNS server hostnames.",
-	"proxy-server-nameserver": "Resolvers used to look up proxy server hostnames.",
-	"respect-rules":           "Route DNS connections using the configured routing rules.",
-	"fallback":                "Alternative resolvers for fallback queries.",
 }
 
 func (m *Model) overrideControls(width, height int) string {
@@ -162,60 +180,33 @@ func (m *Model) overrideControls(width, height int) string {
 			label = "Edit YAML · " + diagnostics.EscapeTerminal(o.focusedFragmentName())
 			input = strings.ReplaceAll(input, yamlReplacementCell, "�")
 		case "servers":
-			label = dnsFields[o.selected] + " · One resolver per line"
+			label = dnsFields[o.selected].key + " · One resolver per line"
 		}
 		return pane.Render(m.theme.Title.Render(ui.TruncateVisible(label, width)) + "\n" + input)
 	}
-	heading := "DNS fields"
+	if o.category == "dns" {
+		return m.dnsForm(width, height)
+	}
 	var rows []string
 	var help string
 	selected := o.selected
-	if o.choosingMode {
-		field := dnsFields[o.selected]
-		heading = "Choose mode · " + field
-		options := dnsChoices(field)
-		selected = o.modeIndex
-		for _, choice := range options {
-			row := dnsModeLabel(choice)
-			if choice == dnsChoice(o.draft.DNS[field]) {
-				row += " ✓"
-			}
-			rows = append(rows, row)
+	heading := fmt.Sprintf("Application order (%d)", len(o.draft.Fragments))
+	for i, f := range o.draft.Fragments {
+		state := "[off]"
+		if f.Enabled {
+			state = "[on] "
 		}
-		help = dnsChoiceHelp(options[selected])
-	} else if o.category == "dns" {
-		for _, key := range dnsFields {
-			v := o.draft.DNS[key]
-			value := dnsChoice(v)
-			if len(v.Servers) > 0 {
-				value += fmt.Sprintf(" (%d)", len(v.Servers))
-			}
-			rows = append(rows, key+strings.Repeat(" ", max(1, width-2-len(key)-len(value)))+value)
-		}
-		key := dnsFields[o.selected]
-		help = dnsFieldHelp[key] + "\n" + dnsChoiceHelp(dnsChoice(o.draft.DNS[key]))
-		if servers := o.draft.DNS[key].Servers; len(servers) > 0 {
-			help += "\n" + diagnostics.EscapeTerminal(strings.Join(servers, "\n"))
-		}
-	} else {
-		heading = fmt.Sprintf("Application order (%d)", len(o.draft.Fragments))
-		for i, f := range o.draft.Fragments {
-			state := "[off]"
-			if f.Enabled {
-				state = "[on] "
-			}
-			rows = append(rows, fmt.Sprintf("%d. %s %s", i+1, state, diagnostics.EscapeTerminal(f.Name)))
-		}
-		rows = append(rows, "[ + Add fragment ]", "[ ↑ Import file ]")
-		switch {
-		case selected == len(o.draft.Fragments):
-			help = "Name the fragment, then type or paste its YAML."
-		case selected > len(o.draft.Fragments):
-			help = "Enter the path to a local YAML file to add its contents to this draft."
-		default:
-			help = "Enabled fragments apply from top to bottom, before DNS and authentication overrides."
-			help += "\nSpace enable/disable · r rename\nK/J move up/down · d delete"
-		}
+		rows = append(rows, fmt.Sprintf("%d. %s %s", i+1, state, diagnostics.EscapeTerminal(f.Name)))
+	}
+	rows = append(rows, "[ + Add fragment ]", "[ ↑ Import file ]")
+	switch {
+	case selected == len(o.draft.Fragments):
+		help = "Name the fragment, then type or paste its YAML."
+	case selected > len(o.draft.Fragments):
+		help = "Enter the path to a local YAML file to add its contents to this draft."
+	default:
+		help = "Enabled fragments apply from top to bottom, before DNS and authentication overrides."
+		help += "\nSpace enable/disable · r rename\nK/J move up/down · d delete"
 	}
 	header := []string{m.theme.Title.Render(ui.TruncateVisible(heading, width))}
 	if o.category == "fragments" && height >= 4 && len(o.draft.Fragments) == 0 {
@@ -264,6 +255,10 @@ func (o *overrideUI) focusedFragmentName() string {
 
 func dnsModeLabel(choice string) string {
 	switch choice {
+	case "true":
+		return "Enabled"
+	case "false":
+		return "Disabled"
 	case "inherit":
 		return "Inherit"
 	case "delete":
@@ -310,15 +305,15 @@ type overrideWrappedRow struct {
 func formatOverridePreview(lines []protocol.OverridePreviewLine, width int) overridePreviewDisplay {
 	d := overridePreviewDisplay{width: width, fields: make(map[string]int), sources: make(map[string]int)}
 	for i, line := range lines {
-		if _, ok := d.fields[line.Field]; !ok {
-			d.fields[line.Field] = len(d.rows)
-		}
 		if _, ok := d.sources[line.Source]; !ok {
 			d.sources[line.Source] = len(d.rows)
 		}
 		if line.Source != "" && (i == 0 || line.Source != lines[i-1].Source) {
 			header := ui.TruncateVisible("# "+diagnostics.EscapeTerminal(line.Source), width)
 			d.rows = append(d.rows, overrideWrappedRow{text: header, line: i, sourceHeader: true})
+		}
+		if _, ok := d.fields[line.Field]; !ok {
+			d.fields[line.Field] = len(d.rows)
 		}
 		mark := "  "
 		switch line.Change {
@@ -356,12 +351,21 @@ func (m *Model) overridePreviewView(width, height int) string {
 		title = "▸ " + title
 	}
 	visible := []string{m.theme.Title.Render(ui.TruncateVisible(title, width))}
+	var legend string
 	if height >= 6 {
 		visibility := "Passwords masked"
 		if o.reveal {
 			visibility = "Passwords visible"
 		}
-		visible = append(visible, m.theme.Muted.Render(ui.TruncateVisible(visibility+" · + added · − removed", width)))
+		if o.category == "dns" && !o.full {
+			visibility = "Read-only YAML"
+		}
+		note := visibility + " · + added · − removed"
+		if o.category == "dns" {
+			legend = m.theme.Muted.Render(ui.TruncateVisible(note, width))
+			note = "Field · dns." + dnsFields[o.selected].key
+		}
+		visible = append(visible, m.theme.Muted.Render(ui.TruncateVisible(note, width)))
 	}
 	if len(o.preview) == 0 && !o.previewPending && o.previewError == "" {
 		visible = append(visible, m.theme.Muted.Render("No preview lines"))
@@ -372,20 +376,34 @@ func (m *Model) overridePreviewView(width, height int) string {
 	if o.previewError != "" {
 		visible = append(visible, strings.Split(ansi.Wrap("Preview stale: "+diagnostics.EscapeTerminal(o.previewError), width, ""), "\n")...)
 	}
-	budget := max(1, height-len(visible))
-	if !o.previewFocus {
-		var focus int
-		var found bool
-		if o.category == "dns" {
-			focus, found = o.display.fields["dns."+dnsFields[o.selected]]
-		} else if name := o.focusedFragmentName(); name != "" {
-			focus, found = o.display.sources[name]
+	bodyHeight := height
+	if legend != "" {
+		bodyHeight--
+	}
+	budget := max(1, bodyHeight-len(visible))
+	maxTop := max(0, len(o.display.rows)-budget)
+	if o.category == "dns" {
+		// Leave space below a field near the end, so an unrelated long list
+		// above it cannot push the selected value to the bottom of the pane.
+		field := "dns." + dnsFields[o.selected].key
+		anchor, found := o.display.fields[field]
+		maxTop = max(maxTop, anchor)
+		if !o.previewFocus || o.locateDNS {
+			o.top = anchor
+			if !o.previewPending {
+				o.locateDNS = false
+				if !found && !o.previewFocus && o.previewError == "" && budget >= 2 {
+					visible = append(visible, m.theme.Muted.Render(ui.TruncateVisible("# "+field+": not in preview", width)))
+					budget--
+				}
+			}
 		}
-		if found {
+	} else if name := o.focusedFragmentName(); !o.previewFocus && name != "" {
+		if focus, found := o.display.sources[name]; found {
 			o.top = ui.EnsureLineVisible(o.top, budget, len(o.display.rows), focus, focus+1)
 		}
 	}
-	o.top = min(o.top, max(0, len(o.display.rows)-budget))
+	o.top = min(o.top, maxTop)
 	window := o.display.rows[o.top:min(len(o.display.rows), o.top+budget)]
 	if len(window) > 0 && !window[0].sourceHeader {
 		if source := o.preview[window[0].line].Source; source != "" {
@@ -413,7 +431,7 @@ func (m *Model) overridePreviewView(width, height int) string {
 		}
 		selected := false
 		if o.category == "dns" {
-			field := "dns." + dnsFields[o.selected]
+			field := "dns." + dnsFields[o.selected].key
 			selected = line.Field == field || strings.HasPrefix(line.Field, field+"[")
 		} else if fragmentName != "" {
 			selected = line.Source == fragmentName && (i == 0 || window[i-1].sourceHeader)
@@ -423,5 +441,9 @@ func (m *Model) overridePreviewView(width, height int) string {
 		}
 		visible = append(visible, style.Render(row.text))
 	}
-	return lipgloss.NewStyle().Width(width).Height(height).MaxHeight(height).Render(strings.Join(visible, "\n"))
+	body := lipgloss.NewStyle().Width(width).Height(bodyHeight).MaxHeight(bodyHeight).Render(strings.Join(visible, "\n"))
+	if legend != "" {
+		return body + "\n" + legend
+	}
+	return body
 }
