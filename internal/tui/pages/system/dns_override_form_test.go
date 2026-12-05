@@ -73,4 +73,9 @@ func TestDNSOverride_FooterSaveAndCancelFollowFieldNavigation(t *testing.T) {
 	if len(c.writes) != 1 || c.writes[0].DNS["enable"].Bool == nil || !*c.writes[0].DNS["enable"].Bool {
 		t.Fatal("Save did not submit the edited form")
 	}
+	pressOverride(t, m, tea.KeyPressMsg{Code: 'm'})
+	if !strings.Contains(m.View(), "Choose mode") {
+		t.Fatal("successful save did not return focus to the field")
+	}
+
 }

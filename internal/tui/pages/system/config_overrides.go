@@ -130,6 +130,7 @@ func (m *Model) handleOverrideStatus(r overrideStatusMsg) tea.Cmd {
 	}
 	o.draft = r.status.Config.Clone()
 	if r.save {
+		o.dnsAction = ""
 		o.notice = "Saved"
 		return tea.Batch(m.refreshOverridePreview(), func() tea.Msg { return ui.RuntimeRevisionMsg{Revision: r.status.Revision} })
 	}
