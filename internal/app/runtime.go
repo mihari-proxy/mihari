@@ -46,6 +46,10 @@ type RuntimeAssembly struct {
 }
 
 type RuntimeBuildOptions struct {
+	// ResetStore injects the daemon-owned reset boundary; nil uses fixed managed files.
+	ResetStore runtimeapi.BusinessResetStore
+	// SysProxy is injectable so integration tests never touch the workstation proxy.
+	SysProxy    sysproxy.Backend
 	TrustedCore *core.TrustedExecution
 	Resources   StartupResources
 	// PortProbeListen opens temporary TCP listeners only for the managed-port probe.
@@ -115,10 +119,24 @@ func BuildRuntimeWithOptions(paths platform.Paths, settings config.Settings, dae
 			return nil, err
 		}
 	}
+	resetOwner := BusinessReset{Paths: paths, Reporter: options.DiagnosticReporter}
+	if err := resetOwner.Resume(context.Background()); err != nil {
+		return nil, err
+	}
+	resetPending, err := resetOwner.Pending()
+	if err != nil {
+		return nil, err
+	}
+	if resetPending {
+		settings, err = config.Load(paths.Settings)
+		if err != nil {
+			return nil, err
+		}
+	}
 	subscriptions, err := subscription.Open(subscription.ServiceOptions{
 		CatalogPath: paths.SubscriptionCatalog,
 		CacheDir:    paths.SubscriptionCache,
-		ProxyAddr:   settings.MixedAddr,
+		ProxyAddr:   platform.TCPDialAddress(settings.MixedAddr),
 		Reporter:    options.DiagnosticReporter,
 	})
 	if err != nil {
@@ -167,7 +185,13 @@ func BuildRuntimeWithOptions(paths platform.Paths, settings config.Settings, dae
 			return nil, err
 		}
 		if !coreRepairRequired {
-			if err := core.EnsureRuntimeConfig(paths.RuntimeConfig, settings); err != nil {
+			// Endpoint edits persist settings for the next daemon lifetime. Bring
+			// the retained runtime YAML up to date before constructing clients or
+			// starting the core; a rejected candidate leaves the old file intact.
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			err := core.ReconcileRuntimeEndpoints(ctx, core.OSCommandRunner{}, paths.CoreBinary, paths.Root, paths.RuntimeConfig, settings, options.DiagnosticReporter)
+			cancel()
+			if err != nil {
 				return nil, err
 			}
 		}
@@ -188,10 +212,17 @@ func BuildRuntimeWithOptions(paths platform.Paths, settings config.Settings, dae
 		Health:    "ok",
 	})
 	if info, err := os.Stat(paths.CoreBinary); !coreRepairRequired && err == nil && !info.IsDir() {
-		if version, err := installer.DetectVersion(context.Background(), paths.CoreBinary); err == nil {
+		probeCtx, cancelProbe := context.WithTimeout(context.Background(), 5*time.Second)
+		version, probeErr := installer.DetectVersion(probeCtx, paths.CoreBinary)
+		cancelProbe()
+		if probeErr == nil && version != "" {
 			snapshot := store.Load()
 			snapshot.Core = state.CoreState{Status: "stopped", Version: version, Channel: settings.CoreChannel}
 			store.Store(snapshot)
+		} else if probeErr != nil && options.DiagnosticReporter != nil {
+			options.DiagnosticReporter(context.Background(), diagnostics.Record{
+				Component: "core", Event: "version.observe.failed", Level: slog.LevelError, Err: probeErr,
+			})
 		}
 	}
 	coordinator := state.NewCoordinator(store)
@@ -311,7 +342,13 @@ func BuildRuntimeWithOptions(paths platform.Paths, settings config.Settings, dae
 			}
 		},
 	})
+	managerResetStore := options.ResetStore
+	if managerResetStore == nil {
+		managerResetStore = resetOwner
+	}
 	manager = runtimeapi.New(runtimeapi.Options{
+		BusinessReset:      managerResetStore,
+		ResetSetupRequired: resetPending,
 		ActivationPhase:    options.ActivationPhase,
 		CoreRepairRequired: coreRepairRequired,
 		Store:              store,
@@ -344,7 +381,7 @@ func BuildRuntimeWithOptions(paths platform.Paths, settings config.Settings, dae
 		ServiceStatus:      options.ServiceStatus,
 		InstallationStatus: installationStatusReader(options.InstallationInspect),
 		OnBackgroundError:  options.OnBackgroundError,
-		SysProxy:           sysproxy.Platform(),
+		SysProxy:           options.SysProxy,
 		TunDetect:          tundetect.Platform(),
 		RuntimeConfig:      paths.RuntimeConfig,
 		StagingDir:         paths.SubscriptionStaging,

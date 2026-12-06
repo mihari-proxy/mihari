@@ -2,7 +2,9 @@ package runtime
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/netip"
@@ -18,6 +20,7 @@ import (
 	"github.com/mihari-proxy/mihari/internal/diagnostics"
 	"github.com/mihari-proxy/mihari/internal/geoip"
 	"github.com/mihari-proxy/mihari/internal/mihomo"
+	"github.com/mihari-proxy/mihari/internal/observation"
 	"github.com/mihari-proxy/mihari/internal/onboarding"
 	"github.com/mihari-proxy/mihari/internal/platform"
 	"github.com/mihari-proxy/mihari/internal/preferences"
@@ -79,6 +82,10 @@ type GeoIPService interface {
 }
 
 type Options struct {
+	RecoveryOnly       bool
+	AuthResetAllowed   bool
+	BusinessReset      BusinessResetStore
+	ResetSetupRequired bool
 	// ListInterfaces is the adapter snapshot boundary; nil uses the platform enumerator.
 	ListInterfaces func(context.Context) ([]platform.NetworkInterface, error)
 	TrustedCore    *core.TrustedExecution
@@ -154,9 +161,17 @@ type WebGateway interface {
 }
 
 type Manager struct {
-	listInterfaces func(context.Context) ([]platform.NetworkInterface, error)
-	routingMessage string // guarded by mutation ownership
-	trustedCore    *core.TrustedExecution
+	systemObservations     systemObservations
+	authPreviewSourceCache authPreviewSourceCache
+	previewSession         string
+	previewSnapshots       overridePreviewCache
+	recoveryOnly           bool
+	authResetAllowed       bool
+	businessReset          BusinessResetStore
+	dataResetPending       atomic.Bool
+	listInterfaces         func(context.Context) ([]platform.NetworkInterface, error)
+	routingMessage         string // guarded by mutation ownership
+	trustedCore            *core.TrustedExecution
 
 	subscriptionRecoveryTimeout time.Duration
 	subscriptionTimeout         time.Duration
@@ -168,6 +183,7 @@ type Manager struct {
 	supervisor                CoreSupervisor
 	controller                Controller
 	binaryExists              func() bool
+	localCore                 atomic.Pointer[core.LocalCoreInfo]
 	subscriptions             *subscription.Service
 	preferences               *preferences.Service
 	settings                  config.Settings
@@ -270,6 +286,9 @@ func New(options Options) *Manager {
 		settings = config.Defaults()
 	}
 	manager := &Manager{
+		previewSession: rand.Text(),
+		recoveryOnly:   options.RecoveryOnly, authResetAllowed: options.AuthResetAllowed,
+		businessReset:               options.BusinessReset,
 		subscriptionRecoveryTimeout: subscriptionRecoveryTimeout,
 		subscriptionTimeout:         subscriptionExecutionTimeout,
 		trustedCore:                 options.TrustedCore,
@@ -313,6 +332,8 @@ func New(options Options) *Manager {
 		installed:          make(chan struct{}, 1),
 		operations:         make(map[string]*operationEntry),
 	}
+	manager.publishLocalCore(store.Load().Core.Version)
+	manager.dataResetPending.Store(options.ResetSetupRequired)
 	manager.subscriptionChanges = make(chan struct{}, 1)
 	manager.maintenance <- struct{}{}
 	if manager.subscriptions != nil {
@@ -321,6 +342,7 @@ func New(options Options) *Manager {
 		manager.store.Store(snapshot)
 	}
 	if options.CoreRepairRequired {
+		manager.publishLocalCore("")
 		manager.coreRecovery.Store(true)
 		snapshot := manager.store.Load()
 		snapshot.Health, snapshot.LastError = "degraded", "Core update recovery required"
@@ -331,10 +353,11 @@ func New(options Options) *Manager {
 }
 
 func (m *Manager) Run(ctx context.Context) error {
+	defer m.closeSystemObservations()
 	defer m.closing.Store(true)
 	defer m.startupSystemProxyApplying.Store(false)
 	defer m.startupTunApplying.Store(false)
-	if m.validationMode {
+	if m.validationMode || m.recoveryOnly {
 		<-ctx.Done()
 		return nil
 	}
@@ -380,6 +403,7 @@ func (m *Manager) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			m.closing.Store(true)
+			m.closeSystemObservations()
 		case <-shutdownObserved:
 		}
 	}()
@@ -391,10 +415,10 @@ func (m *Manager) Run(ctx context.Context) error {
 	}
 	m.coreRunRequested.Store(true)
 	defer m.coreRunRequested.Store(false)
-	missing := m.coreRecovery.Load() || !m.binaryExists()
+	missing := m.coreRecovery.Load() || !m.binaryExists() || m.dataResetPending.Load()
 	initialCoreAvailable := !missing
 	if paused, ok := m.supervisor.(interface{ WaitForCore() }); ok && missing {
-		if !m.coreRecovery.Load() {
+		if !m.coreRecovery.Load() && !m.dataResetPending.Load() {
 			m.setCoreState(state.CoreState{Status: "missing"})
 		}
 		paused.WaitForCore()
@@ -488,6 +512,7 @@ func (m *Manager) Observe(observation supervisor.Observation) {
 	current := m.store.Load().Core
 	if current.Status != string(observation.Status) || current.PID != observation.PID || current.Restarts != observation.Restarts || !current.StartedAt.Equal(observation.StartedAt) {
 		m.coreEpoch++
+		m.invalidateSystemObservations()
 		m.loggingObservation = loggingObservation{}
 	}
 	m.setCoreStateLocked(state.CoreState{
@@ -641,12 +666,16 @@ func (m *Manager) Install(ctx context.Context, operation Operation) (core.Instal
 			}
 		}
 		if operation.Source == "setup" && operation.ExecutionMode == "" {
+			observed := m.localCore.Load()
 			if version, detectErr := m.installer.DetectVersion(ctx, installRequest.BinaryPath); detectErr == nil && version != "" {
 				err := func() error {
 					if err := m.lockSetupMutation(ctx, operation); err != nil {
 						return err
 					}
 					defer m.unlock()
+					if observed != m.localCore.Load() {
+						return protocol.APIError{Code: protocol.CodeRevisionConflict, Message: "local core changed during version detection"}
+					}
 					if err := ctx.Err(); err != nil {
 						return err
 					}
@@ -666,6 +695,7 @@ func (m *Manager) Install(ctx context.Context, operation Operation) (core.Instal
 						return err
 					}
 					if !candidate.changed {
+						m.publishLocalCore(version)
 						return nil
 					}
 					if _, err := m.saveSettingsCandidate(ctx, candidate); err != nil {
@@ -679,6 +709,9 @@ func (m *Manager) Install(ctx context.Context, operation Operation) (core.Instal
 						snapshot.Core.Channel = candidate.after.CoreChannel
 						return snapshot, nil
 					})
+					if err == nil {
+						m.publishLocalCore(version)
+					}
 					return err
 				}()
 				if err != nil {
@@ -741,6 +774,7 @@ func (m *Manager) Install(ctx context.Context, operation Operation) (core.Instal
 			if err != nil {
 				return err
 			}
+			m.publishLocalCore(result.Version)
 			if candidateUpdated {
 				applyCommittedIdentity := func(snapshot state.Snapshot) state.Snapshot {
 					snapshot.Core.Version = result.Version
@@ -817,33 +851,37 @@ func (m *Manager) Install(ctx context.Context, operation Operation) (core.Instal
 	return result.(core.InstallResult), nil
 }
 
-// LocalCore reports whether the configured core binary already satisfies setup
-// locally (mihomo -v succeeds), so onboarding can hint "use existing" without a
-// network install. Read-only: no lock, no store mutation. Mirrors the Install
-// setup fast-path predicate (design §4.3), DRY — same DetectVersion judgment.
-func (m *Manager) LocalCore(ctx context.Context) (core.LocalCoreInfo, error) {
-	if m.installer == nil {
-		return core.LocalCoreInfo{}, nil
-	}
-	version, err := m.installer.DetectVersion(ctx, m.installRequest.BinaryPath)
-	if err != nil || version == "" {
-		return core.LocalCoreInfo{}, nil
-	}
-	return core.LocalCoreInfo{Ready: true, Version: version}, nil
-}
-
 // ServiceStatus reports the OS service registration state for onboarding review.
 // Advisory: a nil injector or any error resolves to "unknown" and never fails, so the
 // endpoint stays 200 and onboarding is never blocked (design §5.3, §8).
-func (m *Manager) ServiceStatus(context.Context) (protocol.ServiceStatus, error) {
+func (m *Manager) ServiceStatus(ctx context.Context) (protocol.ServiceStatus, error) {
+	unknown := protocol.ServiceStatus{Schema: "mihari/v1", Status: "unknown"}
 	if m.serviceStatus == nil {
-		return protocol.ServiceStatus{Schema: "mihari/v1", Status: "unknown"}, nil
+		return unknown, nil
 	}
-	status, err := m.serviceStatus()
-	if err != nil || status == "" {
-		return protocol.ServiceStatus{Schema: "mihari/v1", Status: "unknown"}, nil
+	for {
+		key := m.observationKey("")
+		status, err := m.systemObservations.service.Get(ctx, key, time.Duration(key.policy.ObservationReuseSeconds)*time.Second, func(context.Context) (string, error) {
+			value, err := m.serviceStatus()
+			if err == nil && value == "" {
+				err = errors.New("service observation unavailable")
+			}
+			return value, err
+		})
+		if errors.Is(err, observation.ErrInvalidated) && ctx.Err() == nil {
+			continue
+		}
+		if err != nil {
+			return unknown, nil
+		}
+		if key != m.observationKey("") {
+			if ctx.Err() != nil {
+				return unknown, nil
+			}
+			continue
+		}
+		return protocol.ServiceStatus{Schema: "mihari/v1", Status: status}, nil
 	}
-	return protocol.ServiceStatus{Schema: "mihari/v1", Status: status}, nil
 }
 
 func (m *Manager) Restart(ctx context.Context, operation Operation) error {
@@ -996,7 +1034,9 @@ func (m *Manager) doOperation(ctx context.Context, key string, execute func(cont
 		executionCtx, batch := newOperationDiagnostics(ctx, key)
 		var result any
 		var err error
-		if m.coreRecovery.Load() && !strings.HasPrefix(key, "reinstall:") {
+		if m.recoveryOnly && !strings.HasPrefix(key, "data-reset:") && !strings.HasPrefix(key, "proxy-auth:") {
+			err = protocol.APIError{Code: protocol.CodeInvalidState, Message: "startup recovery only permits data or proxy-auth reset; restart the daemon after recovery"}
+		} else if m.coreRecovery.Load() && !strings.HasPrefix(key, "reinstall:") {
 			err = protocol.APIError{Code: protocol.CodeInvalidState, Message: "core reinstall required"}
 		} else {
 			result, err = execute(executionCtx)

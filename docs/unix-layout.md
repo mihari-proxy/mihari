@@ -20,7 +20,7 @@ D 保存 settings、订阅、运行配置、GeoIP、面板、provider、核心�
 
 系统根与 I 必须经过从 `/` 开始的 no-follow owner/mode/ACL/挂载校验。Linux 要求支持安全能力的本地文件系统；macOS 要求启用 ownership 的本地 APFS/HFS。安装不会修复 `/usr/local` 等主机祖先权限；默认 I 不安全时可显式选择安全 I，例如 `/Library/PrivilegedHelperTools/mihari`。离线可信清单来自一次性解析的 `<I>/install-trust`，包括自定义 I；相邻下载 checksum、请求路径和旧用户树均不能成为 root 执行信任来源。
 
-配置生成统一保留订阅中的非托管字段，仅覆盖 mixed 端口/地址、allow-lan=false、controller 地址和 secret，并删除 external-ui 三个字段。TUN 开关只覆盖 tun.enable，不覆盖 stack、device、DNS 或路由等其他参数；未托管开关时保留订阅原值。Mihari 不再使用完整 YAML 字段白名单，配置语义与 provider 下载/缓存由 mihomo 原生处理；CLI/Web provider 更新入口继续经统一 mutation coordinator。Mihari 保留候选核心校验、revision 复查、原子发布和 reload 失败回滚。
+配置生成统一保留订阅中的非托管字段，仅覆盖 mixed 端口/地址、显式保存的 allow-lan（默认 false）、controller 地址和 secret，并删除 external-ui 三个字段。TUN 开关只覆盖 tun.enable，不覆盖 stack、device、DNS 或路由等其他参数；未托管开关时保留订阅原值。Mihari 不再使用完整 YAML 字段白名单，配置语义与 provider 下载/缓存由 mihomo 原生处理；CLI/Web provider 更新入口继续经统一 mutation coordinator。Mihari 保留候选核心校验、revision 复查、原子发布和 reload 失败回滚。
 
 Unix root 仍只接受 v1.19.30 的四个 Unix OS/arch 内置核心 hash，继续核验 provenance receipt 与执行文件身份，不执行旧用户树 binary。移除 YAML 策略不扩大可信核心版本范围。Mihari 不再保证所有传给 root 核心的字段都经注册表审计；关键覆盖不限制所有额外 listener 或文件访问。
 
@@ -29,6 +29,8 @@ Unix root 仍只接受 v1.19.30 的四个 Unix OS/arch 内置核心 hash，继�
 升级时先恢复旧 provider/resource WAL，再从活动订阅的原缓存生成配置。旧哈希命名 provider、Geo 资源和有效配置不会被主动删除；原缓存缺失或无效时返回可诊断错误并保留原数据，不从生成配置猜测 URL 或联网补回源数据。核心 receipt 中的历史 policy_id 字符串继续兼容，它不代表仍启用 YAML 策略。
 
 Unix 安装、迁移、服务生命周期与已安装服务自更新统一经过 app installer 的停机事务。锁顺序为 B install → 私有服务 P install → data → endpoint；永久锁文件不 unlink。daemon/Manager 仍是运行业务的唯一写入者，窄例外仅包括 root installer 在停机事务中迁移业务文件及维护安装资源，以及固定应用通道 metadata 的受锁保护维护。TUI 可经 logging 写自己的固定日志序列，不能直接写 settings、订阅或 token。
+
+Linux 服务检查接受 systemd 报告的全局 `service.d/*.conf`（包括自定义 unit 搜索根），并只读解析其内容；它与 Mihari 专属 drop-in 共用现有检查，拒绝 `ExecStart`、`ExecStartPre/Post`、`ExecStop/Post`、`ExecReload` 和 `ExecCondition` 等解析器已识别的执行命令配置项。等号前的空白仍算同一配置项；以 `#` 或 `;` 开头的物理行是注释，不参与反斜杠续行。仅物理行末连续奇数个反斜杠触发续行，最后一个反斜杠替换为空格并保留下一行缩进；偶数个反斜杠或反斜杠后带空格、Tab 均不续行。Fedora 的 `TimeoutStopFailureMode=abort` 可通过检查。全局文件不进入受管定义文件快照，不由安装、卸载或恢复备份、重写或删除；未知的 unit 专属路径仍拒绝。这是执行命令覆盖检查，不是所有 systemd 配置项的安全白名单。
 
 迁移来源由可信已有服务定义或显式来源选项决定。没有已有服务时，固定 root-home 旧树存在可阻止错误的新建，但不会自动选择或导入该树。旧树与旧日志保留，不删除用户数据；迁移不会执行旧树 core。候选数据/核心/二进制先校验，持久化 action intent 后才改变安装资源。activation 持久化前可以恢复 source，之后只修复 target；恢复会核对 inode/hash/事务身份，重复恢复必须收敛。`mihari service apply --request <file>` 的 recover 请求是明确恢复入口；普通启动和通道写入不会悄悄恢复未完成事务。`service uninstall` 保留业务数据与恢复所需身份。`service uninstall --purge --yes` 在服务停止后删除白名单内的受管文件根；未知名称停止且不删除。`--purge --yes --force` 跳过内容检查并清理目标根中可删除的内容；未同意删除的命令文件及必要父目录仍保留。完整卸载（TUI 两次确认，或上述 `--purge`）还会在停止服务之前删除一个 PATH 命令文件：当前进程的 `MIHARI_BIN`（目录；未设置或空白时为 `/usr/local/bin`）下的 `mihari`。只在该目录项是普通文件或符号链接，且内容与安装根内程序字节一致时 unlink 该目录项；不跟随链接，也不删除同名目录。非绝对 `MIHARI_BIN` 在确认前失败，服务和目录保持不变。字节不一致，或安装根内程序缺失而命令文件仍是普通文件时，须再单独确认才删除：TUI 在两次确认后默认保留，CLI 在交互终端且不是 `--json` 时询问 `Delete unmatched command file <路径>? [y/N]`，非交互或 `--json` 使用 `--purge --yes --delete-unmatched-command`。`--purge --yes` 本身不算同意。同意后在停服务前删除，并在删除前再次确认它仍是普通文件。拒绝或未给开关时保留该文件，其余预览内容仍清理（根内命令及必要父目录保留），CLI 返回 `invalid_state`，并且不输出完全卸载成功。目录和符号链接不通过这次确认删除。Unix 上匹配文件删除失败则立即停止。
 

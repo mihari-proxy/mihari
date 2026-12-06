@@ -31,6 +31,14 @@ import (
 )
 
 type Model struct {
+	refreshSession       *session.Session
+	snapshotStates       map[session.EventKind]ui.SnapshotState
+	snapshotValues       map[session.EventKind]session.Event
+	streamSeen           map[session.EventKind]bool
+	suppressSharedSync   bool
+	endpointRestartApply func(context.Context, protocol.OnboardingStatus) (app.EndpointRestartResult, error)
+	endpointRestart      *endpointRestartUI
+
 	diagnosticWindow       *diagnosticWindow
 	localDiagnosticHistory *diagnostics.History
 	pages                  map[ui.PageID]ui.Page
@@ -115,8 +123,9 @@ type networkStatusClient interface {
 
 // rootServiceStatusMsg is the root-level poll of OS service install state.
 type rootServiceStatusMsg struct {
-	status service.StatusKind
-	err    error
+	generation uint64
+	status     service.StatusKind
+	err        error
 }
 
 // networkStatusMsg carries daemon-backed sysproxy/TUN snapshots for Overview and System.
@@ -266,7 +275,12 @@ const servicePollInterval = 2 * time.Second
 type servicePollTickMsg struct{}
 
 func (model Model) Init() tea.Cmd {
-	return tea.Batch(waitSessionEvent(model.events), model.loadRootServiceStatus(), model.scheduleServicePoll(), model.inspectInstallation(), model.scheduleDiagnosticPoll())
+	var start tea.Cmd
+	if model.needsSpinner() {
+		gen := model.spinGen
+		start = func() tea.Msg { return startSpinnerTickMsg{gen: gen} }
+	}
+	return tea.Batch(start, waitSessionEvent(model.events), model.loadRootServiceStatus(), model.scheduleServicePoll(), model.inspectInstallation(), model.scheduleDiagnosticPoll())
 }
 
 func (model Model) scheduleServicePoll() tea.Cmd {
@@ -281,6 +295,12 @@ func (model Model) scheduleServicePoll() tea.Cmd {
 // SetServiceController injects the OS service controller used for the top-right badge
 // and the System page. Safe to call before Run.
 func (model *Model) SetServiceController(ctrl systempage.ServiceController) {
+	if ctrl != nil {
+		cached := &observedServiceController{ServiceController: ctrl}
+		cached.generation.Store(1)
+		cached.setPolicy(model.preferences.EffectivePerformance())
+		ctrl = cached
+	}
 	model.serviceCtrl = ctrl
 	if page, ok := model.pages[ui.PageSystem].(*systempage.Model); ok {
 		page.SetServiceController(ctrl)
@@ -317,9 +337,17 @@ func (model Model) loadRootServiceStatus() tea.Cmd {
 	if ctrl == nil {
 		return nil
 	}
+	generation := uint64(0)
+	if c, ok := ctrl.(interface{ ObservationGeneration() uint64 }); ok {
+		generation = c.ObservationGeneration()
+	}
 	return func() tea.Msg {
-		status, err := ctrl.Status()
-		return rootServiceStatusMsg{status: status, err: err}
+		ctx := model.pageCtx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		status, err := readServiceStatus(ctx, ctrl)
+		return rootServiceStatusMsg{status: status, err: err, generation: generation}
 	}
 }
 
@@ -357,6 +385,7 @@ func (model *Model) syncSystemNetworkStatus() {
 func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	next, command := model.update(message)
 	updated := next.(Model)
+	updated.updateSnapshotDemand(model)
 	if page, ok := updated.pages[ui.PageProxies].(*proxypage.Model); ok {
 		if updated.quitting {
 			page.Stop()
@@ -367,6 +396,10 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			(updated.installation != nil && updated.installation.visible) ||
 			(updated.exportLogs != nil && !updated.exportLogs.Closed()) || Classify(updated.width, updated.height) == ui.TooSmall)
 		ready := updated.connected && !updated.reconnecting && updated.preferencesLoaded && updated.core.Status == "running"
+		if updated.snapshotStates != nil {
+			coreState := updated.snapshotStates[session.EventCore]
+			ready = ready && coreState.Loaded && coreState.Failure == ""
+		}
 		auto := page.ReconcileAutoTests(updated.active == ui.PageProxies, ready, updated.statusEpoch, updated.core)
 		if auto != nil {
 			command = tea.Batch(command, auto)
@@ -393,6 +426,16 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 	if command, consumed := model.updateDiagnostics(message); consumed {
 		return model, command
 	}
+	if key, ok := message.(tea.KeyPressMsg); ok {
+		if command, consumed := model.retrySavedEndpoints(key); consumed {
+			return model, command
+		}
+	}
+	if model.endpointRestart != nil && model.endpointRestart.pending {
+		if _, key := message.(tea.KeyPressMsg); key {
+			return model, nil
+		}
+	}
 	model.observeDiagnosticMessage(message)
 	if command, consumed := model.updatePageSettings(message); consumed {
 		return model, command
@@ -411,7 +454,23 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	switch typed := message.(type) {
+	case ui.RefreshSnapshotsMsg:
+		if model.refreshSession != nil {
+			if typed.AfterMutation {
+				model.refreshAfterOperation(typed.Page)
+			} else {
+				model.refreshSession.Refresh(pageSnapshots(typed.Page)...)
+			}
+			if typed.Page == ui.PageSystem {
+				return model, model.loadRootServiceStatus()
+			}
+			return model, nil
+		}
+		return model, nil
 	case subscriptionspage.Message:
+		if result, ok := message.(interface{ InvalidatesSnapshots() bool }); ok && result.InvalidatesSnapshots() {
+			model.refreshAfterOperation(ui.PageSubscriptions)
+		}
 		return model.dispatchPageTo(ui.PageSubscriptions, message)
 	case ui.ErrorDetailMsg:
 		model.modal = NewErrorDetail(typed.Title, typed.Body)
@@ -442,6 +501,7 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		model.preparedUpdate = typed.Prepared
 		return model, tea.Quit
 	case ui.PageResultMsg:
+		model.refreshAfterResult(typed.Page, typed.Result)
 		if typed.Result == nil {
 			return model, nil
 		}
@@ -455,6 +515,9 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case servicePollTickMsg:
 		return model, tea.Batch(model.loadRootServiceStatus(), model.scheduleServicePoll())
 	case rootServiceStatusMsg:
+		if c, ok := model.serviceCtrl.(interface{ ObservationGeneration() uint64 }); ok && typed.generation != 0 && typed.generation != c.ObservationGeneration() {
+			return model, nil
+		}
 		model.serviceLoaded = true
 		if typed.err != nil {
 			// Status() normally maps not-installed to a nil error; keep a text fallback.
@@ -472,6 +535,9 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		model.syncSystemServiceStatus()
 		return model, nil
 	case networkStatusMsg:
+		if (typed.egressEpoch != 0 && typed.egressEpoch != model.statusEpoch) || (typed.egressPID != 0 && typed.egressPID != model.status.PID) {
+			return model, nil
+		}
 		if typed.egress != nil && typed.egressPID == model.status.PID && typed.egressEpoch == model.statusEpoch {
 			if page, ok := model.pages[ui.PageSystem].(*systempage.Model); ok {
 				page.SetEgress(*typed.egress)
@@ -514,15 +580,38 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		refreshService := typed.Event.Kind == session.EventConnected ||
 			typed.Event.Kind == session.EventReconnecting ||
 			typed.Event.Kind == session.EventTerminalError
-		command := model.applySessionEvent(typed.Event)
+		var command tea.Cmd
+		if len(typed.Event.Batch) > 0 {
+			model.suppressSharedSync = true
+			var commands []tea.Cmd
+			for _, event := range typed.Event.Batch {
+				model.observeDiagnosticMessage(sessionEventMsg{Event: event, Open: true})
+				commands = append(commands, model.applySessionEvent(event))
+				refreshService = refreshService || event.Kind == session.EventConnected || event.Kind == session.EventReconnecting || event.Kind == session.EventTerminalError
+			}
+			model.suppressSharedSync = false
+			model.syncSystem()
+			model.syncOverview()
+			if page, ok := model.pages[ui.PageSystem].(*systempage.Model); ok {
+				commands = append(commands, page.SyncStartupNetwork())
+			}
+			commands = append(commands, model.syncSystemPorts(), model.spinnerCmdIfNeeded())
+			command = tea.Batch(commands...)
+		} else {
+			command = model.applySessionEvent(typed.Event)
+		}
 		if refreshService {
 			return model, tea.Batch(command, waitSessionEvent(model.events), model.loadRootServiceStatus())
 		}
 		return model, tea.Batch(command, waitSessionEvent(model.events))
-	case systempage.RestartRequiredMsg:
-		model.modal = NewDetail(ui.RestartRequiredTitle, ui.RestartRequiredBody)
-		return model, nil
+	case ui.ApplySavedEndpointsMsg:
+		return model, model.applySavedEndpoints(typed)
+	case endpointRestartResultMsg:
+		return model, model.finishEndpointRestart(typed)
 	case setuppage.ReadyMsg:
+		if model.endpointRestart != nil && model.endpointRestart.pending {
+			return model, nil
+		}
 		if page, ok := model.pages[ui.PageSetup].(*setuppage.Model); !ok || !page.Automatic() || page.Busy() {
 			return model, nil
 		}
@@ -573,12 +662,19 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return model, nil
 	case ui.ActionIntentMsg:
+		if !model.snapshotActionReady(typed) {
+			return model, typed.Cancel
+		}
 		return model.handleActionIntent(typed)
 	case ui.CompleteUninstallConfirmedMsg:
 		model.preparedUninstall = true
 		model.deleteUnmatchedCommand = typed.DeleteUnmatchedCommand
 		return model, tea.Quit
 	case actionExecuteMsg:
+		if !model.snapshotActionReady(typed.Intent) {
+			return model, typed.Intent.Cancel
+		}
+		model.refreshAfterOperation(typed.Intent.Page)
 		return model.executeAction(typed.Intent)
 	case actionCompletedMsg:
 		delete(model.pendingActions, typed.Intent.Key)
@@ -608,6 +704,7 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		model.recordActionOutcome(typed.Intent, typed.Result)
+		model.refreshAfterOperation(typed.Intent.Page)
 		var pageCmd tea.Cmd
 		if typed.Result != nil {
 			var next tea.Model
@@ -803,6 +900,45 @@ func (model Model) openHelp() (Model, tea.Cmd) {
 
 // applySessionEvent reconciles daemon observations and resumes setup across owner changes.
 func (model *Model) applySessionEvent(event session.Event) tea.Cmd {
+	if model.ignoresPreRestartEvent(event) {
+		return nil
+	}
+	if model.refreshSession != nil && !model.refreshSession.Valid(event) {
+		return nil
+	}
+	if event.Scheduled && model.statusEpochKnown && event.Epoch != model.statusEpoch {
+		return nil
+	}
+	if event.Kind == session.EventSnapshotLoading {
+		model.observeSnapshotState(event)
+		if !model.suppressSharedSync {
+			model.syncOverview()
+		}
+		return model.spinnerCmdIfNeeded()
+	}
+	stateChanged := model.observeSnapshotState(event)
+	if model.unchangedSnapshot(event) {
+		if stateChanged && !model.suppressSharedSync {
+			model.syncOverview()
+		}
+		if event.Kind == session.EventWebGUI {
+			if page, ok := model.pages[ui.PageWebGUI].(*webguipage.Model); ok {
+				return tea.Batch(page.ConfirmSnapshot(), model.spinnerCmdIfNeeded())
+			}
+		}
+		if event.Kind == session.EventProxies {
+			if page, ok := model.pages[ui.PageProxies].(*proxypage.Model); ok {
+				page.ObserveSnapshot(event.Proxies, event.ObservedAt, nil)
+			}
+		}
+		return model.spinnerCmdIfNeeded()
+	}
+	if model.streamSeen != nil {
+		switch event.Kind {
+		case session.EventTraffic, session.EventMemory, session.EventConnections, session.EventLog:
+			model.streamSeen[event.Kind] = true
+		}
+	}
 	var command tea.Cmd
 	model.monitor.Observe(event)
 	// Only push-stream events carry a non-zero ObservedAt; non-stream events
@@ -839,7 +975,20 @@ func (model *Model) applySessionEvent(event session.Event) tea.Cmd {
 			}
 		}
 		previousPID := model.status.PID
+		if model.refreshSession != nil && model.statusEpochKnown && model.status.PID > 0 && (previousPID != event.Status.PID || !model.status.StartedAt.Equal(event.Status.StartedAt)) {
+			model.resetRuntimeSnapshots(true)
+		}
 		model.status = event.Status
+		if model.refreshSession != nil {
+			for _, kind := range observedSnapshots {
+				state := model.snapshotStates[kind]
+				if !slices.Contains(event.Status.Capabilities, session.SnapshotCapability(kind)) {
+					state.Pending = false
+					state.Failure = "not supported"
+				}
+				model.setSnapshotState(kind, state)
+			}
+		}
 		if page, ok := model.pages[ui.PageProxies].(*proxypage.Model); ok {
 			page.SetRoutingAvailable(slices.Contains(event.Status.Capabilities, protocol.CapabilityRouting), event.Epoch)
 		}
@@ -856,7 +1005,7 @@ func (model *Model) applySessionEvent(event session.Event) tea.Cmd {
 			page.SetCapabilities(event.Status.Capabilities)
 		}
 		model.setupObserved = true
-		if event.Status.SetupRequired {
+		if event.Status.SetupRequired && (model.endpointRestart == nil || !model.endpointRestart.pending) {
 			entering := model.active != ui.PageSetup
 			discard := model.clearSystemDoneIfLeaving(model.active)
 			model.setupReturn = ""
@@ -871,7 +1020,7 @@ func (model *Model) applySessionEvent(event session.Event) tea.Cmd {
 			}
 		}
 		// Refresh network strip when status/capabilities land after connect.
-		if model.connected {
+		if model.connected && model.refreshSession == nil {
 			command = tea.Batch(command, model.loadNetworkStatus())
 		}
 	case session.EventTraffic:
@@ -883,6 +1032,8 @@ func (model *Model) applySessionEvent(event session.Event) tea.Cmd {
 		if page, ok := model.pages[ui.PageConnections].(*connectionspage.Model); ok {
 			page.Observe(event.Connections, event.ObservedAt)
 		}
+	case session.EventSystemProxy, session.EventTUN, session.EventEgress, session.EventOnboarding:
+		model.applySharedNetwork(event)
 	case session.EventCore:
 		if model.statusEpochKnown && event.Epoch != 0 && event.Epoch < model.statusEpoch {
 			break
@@ -897,6 +1048,9 @@ func (model *Model) applySessionEvent(event session.Event) tea.Cmd {
 			if page, ok := model.pages[ui.PageProxies].(*proxypage.Model); ok {
 				page.InvalidateGroups()
 			}
+		}
+		if model.refreshSession != nil && model.core.Schema != "" && (model.core.PID != event.Core.PID || !model.core.StartedAt.Equal(event.Core.StartedAt) || model.core.Restarts != event.Core.Restarts) {
+			model.resetRuntimeSnapshots(false)
 		}
 		model.core = event.Core
 		if page, ok := model.pages[ui.PageSetup].(*setuppage.Model); ok {
@@ -959,8 +1113,7 @@ func (model *Model) applySessionEvent(event session.Event) tea.Cmd {
 		if event.Err != nil {
 			break
 		}
-		webGUI := event.WebGUI
-		model.webGUI = &webGUI
+		command = tea.Batch(command, model.applySharedWebGUI(event.WebGUI))
 	case session.EventLogging:
 		if event.Err != nil {
 			break
@@ -983,7 +1136,9 @@ func (model *Model) applySessionEvent(event session.Event) tea.Cmd {
 		if model.status.Health != "degraded" {
 			model.daemonHint = ""
 		}
-		command = tea.Batch(command, model.loadNetworkStatus())
+		if model.refreshSession == nil {
+			command = tea.Batch(command, model.loadNetworkStatus())
+		}
 	case session.EventReconnecting:
 		model.preferencesLoaded = false
 		model.preferencesGeneration++
@@ -1010,7 +1165,9 @@ func (model *Model) applySessionEvent(event session.Event) tea.Cmd {
 		model.systemProxyOK = false
 		model.tunOK = false
 		if page, ok := model.pages[ui.PageConnections].(*connectionspage.Model); ok {
-			page.ResetSession()
+			if model.refreshSession == nil {
+				page.ResetSession()
+			}
 		}
 	case session.EventTerminalError:
 		if page, ok := model.pages[ui.PageSubscriptions].(*subscriptionspage.Model); ok {
@@ -1029,12 +1186,17 @@ func (model *Model) applySessionEvent(event session.Event) tea.Cmd {
 		model.systemProxyOK = false
 		model.tunOK = false
 		if page, ok := model.pages[ui.PageConnections].(*connectionspage.Model); ok {
-			page.ResetSession()
+			if model.refreshSession == nil {
+				page.ResetSession()
+			}
 		}
 	}
 	// Transient reconnect banner clears once live data resumes.
 	if model.globalState == ui.StateReconnected && event.Kind != session.EventConnected {
 		model.globalState = ""
+	}
+	if model.suppressSharedSync {
+		return command
 	}
 	model.syncSystem()
 	model.syncOverview()
@@ -1187,8 +1349,16 @@ func (model *Model) syncOverview() {
 		return
 	}
 	monitorSnap := model.monitor.Snapshot()
+	if model.snapshotStates != nil {
+		monitorSnap.ConnectionsUnknown = !model.streamSeen[session.EventConnections]
+		monitorSnap.TrafficUnknown = !model.streamSeen[session.EventTraffic]
+		monitorSnap.MemoryUnknown = !model.streamSeen[session.EventMemory]
+	}
 	snap := overview.Snapshot{
 		Status: model.status, Core: model.core, Subscriptions: model.subscriptions,
+		TrackLoading: model.snapshotStates != nil,
+		CoreState:    model.snapshotStates[session.EventCore], SubscriptionState: model.snapshotStates[session.EventSubscriptions],
+		WebGUIState: model.snapshotStates[session.EventWebGUI], SystemProxyState: model.snapshotStates[session.EventSystemProxy], TUNState: model.snapshotStates[session.EventTUN],
 		Monitor: monitorSnap, Operations: model.operations,
 		ServiceStatus: model.serviceStatus, ServiceLoaded: model.serviceLoaded,
 		Connected: model.connected, MihariVersion: buildinfo.Version,
@@ -1207,8 +1377,12 @@ func (model *Model) syncOverview() {
 
 func (model *Model) syncSystem() {
 	if page, ok := model.pages[ui.PageSystem].(*systempage.Model); ok {
+		hadInputDialog := page.HasInputDialog()
 		page.SetSnapshot(model.status, model.core)
 		page.SetMutationsEnabled(model.mutationsEnabled)
+		if hadInputDialog && !page.HasInputDialog() && model.active == ui.PageSystem && model.inputMode == ui.InputText {
+			model.inputMode = ui.InputNavigation
+		}
 	}
 }
 
@@ -1233,9 +1407,9 @@ func railDigit(name string) (int, bool) {
 func (model Model) updateRail(key string) (tea.Model, tea.Cmd) {
 	switch key {
 	case "up":
-		model.railIndex = max(0, model.railIndex-1)
+		model.railIndex = (model.railIndex + len(model.rail) - 1) % len(model.rail)
 	case "down":
-		model.railIndex = min(len(model.rail)-1, model.railIndex+1)
+		model.railIndex = (model.railIndex + 1) % len(model.rail)
 	case "enter":
 		// Enter opens the selected page only when it has in-page keyboard
 		// targets. Overview and unavailable stubs do not implement
@@ -1246,6 +1420,9 @@ func (model Model) updateRail(key string) (tea.Model, tea.Cmd) {
 		}
 		model.focus = ui.Focus{Area: ui.FocusContent, Page: model.active}
 		model.pages[model.active].FocusFirst()
+		if model.refreshSession != nil && (model.active == ui.PageSystem || model.active == ui.PageWebGUI) {
+			return model, nil
+		}
 		// System implements LoadStatus so Enter does not start another Mihari
 		// or core version check, and does not cancel one already running.
 		if page, ok := model.pages[model.active].(interface{ LoadStatus() tea.Cmd }); ok {
@@ -1312,6 +1489,13 @@ func (model *Model) clearSystemDoneIfLeaving(prev ui.PageID) tea.Cmd {
 // call this). Async Load/IO results must still land while the rail is focused,
 // so the page preview can leave Loading… without requiring Enter.
 func (model Model) dispatchPage(message tea.Msg) (tea.Model, tea.Cmd) {
+	if model.refreshSession != nil {
+		if origin, ok := message.(interface{ DiagnosticPage() ui.PageID }); ok {
+			page := origin.DiagnosticPage()
+			model.refreshAfterResult(page, message)
+			return model.dispatchPageTo(page, message)
+		}
+	}
 	return model.dispatchPageTo(model.active, message)
 }
 
@@ -1324,7 +1508,7 @@ func (model Model) dispatchPageTo(id ui.PageID, message tea.Msg) (tea.Model, tea
 	updated, command := page.Update(message)
 	model.pages[id] = updated
 	if id == ui.PageSystem && model.active == id {
-		if page, ok := updated.(*systempage.Model); ok && page.HasEgressDialog() {
+		if page, ok := updated.(*systempage.Model); ok && page.HasInputDialog() {
 			model.inputMode = ui.InputText
 		} else if provider, ok := updated.(ui.HelpModeProvider); ok && provider.HelpMode() == "" {
 			model.inputMode = ui.InputNavigation
@@ -1343,6 +1527,9 @@ func (model Model) dispatchPageTo(id ui.PageID, message tea.Msg) (tea.Model, tea
 }
 
 func (model Model) handleActionIntent(intent ui.ActionIntentMsg) (tea.Model, tea.Cmd) {
+	if model.endpointRestart != nil && model.endpointRestart.pending {
+		return model, intent.Cancel
+	}
 	if intent.Action == ui.ActionUpdateMihari && intent.Cancel != nil {
 		page, ok := model.pages[ui.PageSystem].(*systempage.Model)
 		if !ok || model.active != ui.PageSystem || !page.AcceptsMihariPreparation(intent.Key) {
@@ -1389,6 +1576,9 @@ func (model Model) handleActionIntent(intent ui.ActionIntentMsg) (tea.Model, tea
 }
 
 func (model Model) executeAction(intent ui.ActionIntentMsg) (tea.Model, tea.Cmd) {
+	if model.endpointRestart != nil && model.endpointRestart.pending {
+		return model, intent.Cancel
+	}
 	if intent.Action == ui.ActionUpdateMihari && intent.Cancel != nil {
 		page, ok := model.pages[ui.PageSystem].(*systempage.Model)
 		if !ok || model.active != ui.PageSystem || !page.AcceptsMihariPreparation(intent.Key) {
@@ -1419,6 +1609,20 @@ func (model Model) executeAction(intent ui.ActionIntentMsg) (tea.Model, tea.Cmd)
 
 // needsSpinner reports visible setup work or pending shell actions that need animation.
 func (model Model) needsSpinner() bool {
+	if model.refreshSession != nil && (!model.stale || model.reconnecting) && model.active != ui.PageSetup {
+		// The status bar also shows these first reads on pages without snapshots.
+		for _, kind := range []session.EventKind{session.EventCore, session.EventSubscriptions} {
+			state := model.snapshotStates[kind]
+			if state.Pending && !state.Loaded && state.Failure == "" {
+				return true
+			}
+		}
+		for _, kind := range pageSnapshots(model.active) {
+			if model.snapshotStates[kind].Pending {
+				return true
+			}
+		}
+	}
 	if model.active == ui.PageSetup {
 		if page, ok := model.pages[ui.PageSetup].(*setuppage.Model); ok && page.Busy() {
 			return true
@@ -1448,7 +1652,7 @@ func (model *Model) spinnerCmdIfNeeded() tea.Cmd {
 
 func (model Model) statusBarData() ui.StatusBarData {
 	snap := model.monitor.Snapshot()
-	return ui.StatusBarData{
+	data := ui.StatusBarData{
 		CoreStatus:          model.core.Status,
 		CoreVersion:         model.core.Version,
 		Subscription:        activeSubscriptionName(model.subscriptions),
@@ -1460,6 +1664,25 @@ func (model Model) statusBarData() ui.StatusBarData {
 		Stale:               snap.Stale,
 		RightStatus:         model.statusBarRightStatus(),
 	}
+	if model.snapshotStates != nil {
+		if state := model.snapshotStates[session.EventCore]; !state.Loaded {
+			data.CorePlaceholder = "Core: " + ui.RenderPendingLabel(model.theme, model.now, ui.LoadingLabel)
+			if state.Failure != "" {
+				data.CorePlaceholder = "Core: Unavailable"
+			}
+		}
+		if state := model.snapshotStates[session.EventSubscriptions]; !state.Loaded {
+			data.Subscription = "Subscription: " + ui.RenderPendingLabel(model.theme, model.now, ui.LoadingLabel)
+			if state.Failure != "" {
+				data.Subscription = "Subscription: Unavailable"
+			}
+			data.SubscriptionCompact = data.Subscription
+		}
+		data.ConnectionsUnknown = !model.streamSeen[session.EventConnections]
+		data.TrafficUnknown = !model.streamSeen[session.EventTraffic]
+		data.MemoryUnknown = !model.streamSeen[session.EventMemory]
+	}
+	return data
 }
 
 // statusBarRightStatus builds the top-right dual badge: Service (OS) + Daemon (IPC).
@@ -1555,7 +1778,7 @@ func (model Model) footerGlobalSegment() string {
 				label = mapped
 			}
 		}
-		return ui.SpinnerLabel(model.now, label)
+		return ui.RenderPendingLabel(model.theme, model.now, label)
 	}
 	if model.connected && model.status.Health == state.HealthDegraded && model.status.LastError != "" {
 		return ui.DaemonDegradedLabel + " — " + diagnosticSingleLine(model.status.LastError)
@@ -1641,6 +1864,18 @@ func (model Model) View() tea.View {
 		view.WindowTitle = ui.AppName
 		return view
 	}
+	if model.active != ui.PageSetup || Classify(model.width, model.height) != ui.TooSmall {
+		if model.exportLogs != nil && !model.exportLogs.Closed() {
+			view := tea.NewView(model.exportLogs.View(model.width, model.height))
+			view.AltScreen, view.WindowTitle = true, ui.AppName
+			return view
+		}
+		if model.modal != nil {
+			view := tea.NewView(model.modal.View(model.width, model.height))
+			view.AltScreen, view.WindowTitle = true, ui.AppName
+			return view
+		}
+	}
 	if model.active == ui.PageSetup {
 		if Classify(model.width, model.height) == ui.TooSmall {
 			view := tea.NewView(lipgloss.Place(model.width, model.height, lipgloss.Center, lipgloss.Center, model.theme.Title.Render(ui.ResizeRequired)+"\n"+model.theme.Muted.Render(ui.ResizeInstructions)))
@@ -1656,11 +1891,6 @@ func (model Model) View() tea.View {
 		content := status + "\n" +
 			model.theme.Content.Width(model.width).Height(max(1, model.height-2)).Render(body) + "\n" +
 			model.theme.Footer.Width(model.width).Render(ui.FitFooter(footer, "", max(1, model.width-2)))
-		if model.exportLogs != nil && !model.exportLogs.Closed() {
-			content = model.exportLogs.View(model.width, model.height)
-		} else if model.modal != nil {
-			content = model.modal.View(model.width, model.height)
-		}
 		view := tea.NewView(content)
 		view.AltScreen = true
 		view.WindowTitle = ui.AppName
@@ -1679,6 +1909,9 @@ func (model Model) View() tea.View {
 		left := railNav
 		if layout.MonitorHeight > 0 {
 			monitor := model.monitor.ViewFull(layout.RailWidth, layout.MonitorHeight)
+			if model.refreshSession != nil && (!model.streamSeen[session.EventTraffic] || !model.streamSeen[session.EventMemory] || !model.streamSeen[session.EventConnections]) {
+				monitor = model.viewWaitingMonitor(layout.RailWidth, layout.MonitorHeight)
+			}
 			left = lipgloss.JoinVertical(lipgloss.Left, railNav, monitor)
 		}
 		rail := lipgloss.NewStyle().Width(layout.RailWidth).MaxWidth(layout.RailWidth).Height(layout.ContentHeight).MaxHeight(layout.ContentHeight).Render(left)
@@ -1686,7 +1919,7 @@ func (model Model) View() tea.View {
 		if focused, ok := page.(ui.ContentFocusable); ok {
 			focused.SetContentFocused(model.focus.Area == ui.FocusContent)
 		}
-		body := model.theme.Content.Width(layout.ContentWidth).MaxWidth(layout.ContentWidth).Height(layout.ContentHeight).Render(page.View())
+		body := model.theme.Content.Width(layout.ContentWidth).MaxWidth(layout.ContentWidth).Height(layout.ContentHeight).Render(model.viewSnapshotBody(page))
 		main := lipgloss.JoinHorizontal(lipgloss.Top, rail, body)
 		footer := ui.FooterRail
 		if model.focus.Area == ui.FocusContent {
@@ -1709,11 +1942,6 @@ func (model Model) View() tea.View {
 		// so the full width would word-wrap candidate strings at the edge.
 		footer = ui.FitFooter(footer, model.footerGlobalSegment(), max(1, model.width-2))
 		content = status + "\n" + strings.TrimRight(main, "\n") + "\n" + model.theme.Footer.Width(model.width).MaxWidth(model.width).Render(footer)
-	}
-	if model.exportLogs != nil && !model.exportLogs.Closed() {
-		content = model.exportLogs.View(model.width, model.height)
-	} else if model.modal != nil {
-		content = model.modal.View(model.width, model.height)
 	}
 	view := tea.NewView(content)
 	view.AltScreen = true

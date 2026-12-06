@@ -61,10 +61,9 @@ type InstallResult struct {
 	AlphaSHA string
 }
 
-// LocalCoreInfo reports whether an existing local core binary satisfies setup
-// without a network download. Ready mirrors the Install setup fast-path predicate
-// (DetectVersion success + non-empty version), kept DRY with manager.Install
-// (design §4.3). Read-only; never persists or mutates state.
+// LocalCoreInfo records the last confirmed local executable version and whether
+// it can be offered for setup reuse. It is advisory, not execution authority;
+// lifecycle operations still perform their own permission and identity checks.
 type LocalCoreInfo struct {
 	Ready   bool
 	Version string
@@ -457,7 +456,7 @@ func (i Installer) checkTimeout() time.Duration {
 // withAIOHint 给网络类失败的错误信息追加 aio 离线安装脚本引导（design §6 错误处理）。
 func withAIOHint(err error) error {
 	var apiError protocol.APIError
-	if errors.As(err, &apiError) && apiError.Code == protocol.CodeNetworkFailure {
+	if errors.As(err, &apiError) && apiError.Code == protocol.CodeNetworkFailure && apiError.Message != diagnostics.GitHubRateLimitSummary {
 		apiError.Message += "; for offline or restricted networks, use the all-in-one installer (install-aio-remote.sh / .ps1)"
 		return diagnostics.Wrap(apiError, err)
 	}

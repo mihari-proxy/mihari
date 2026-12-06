@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -44,6 +45,9 @@ type DelayState struct {
 }
 
 type Model struct {
+	ui.SnapshotClock
+	snapshotStates         map[string]ui.SnapshotState
+	sharedRefresh          func(bool) tea.Cmd
 	concurrencyChanged     bool
 	preferences            protocol.ProxyPreferences
 	contextFactory         func() (context.Context, context.CancelFunc)
@@ -155,15 +159,29 @@ func (m *Model) FocusFirst() {
 }
 
 func (m *Model) SetGroups(groups protocol.ProxyGroups) {
-	m.autoDirty = true
+	metadataChanged := !m.groupsFresh || m.loadError != "" || m.groupsSubscription != groups.SubscriptionID ||
+		(m.groupsRevision == nil) != (groups.Revision == nil) ||
+		(m.groupsRevision != nil && groups.Revision != nil && *m.groupsRevision != *groups.Revision)
 	m.loadError = ""
 	m.groupsFresh = true
-	m.groupsRevision = nil
-	if groups.Revision != nil {
-		revision := *groups.Revision
-		m.groupsRevision = &revision
+	if m.lastError == "Candidates unavailable; wait for a successful refresh" {
+		m.lastError = ""
 	}
-	m.groupsSubscription = groups.SubscriptionID
+	if metadataChanged {
+		m.groupsRevision = nil
+		if groups.Revision != nil {
+			revision := *groups.Revision
+			m.groupsRevision = &revision
+		}
+		m.groupsSubscription = groups.SubscriptionID
+	}
+	if !metadataChanged && slices.EqualFunc(m.groups, groups.Groups, func(a, b protocol.ProxyGroup) bool {
+		return a.Name == b.Name && a.Type == b.Type && a.Now == b.Now && a.TestURL == b.TestURL &&
+			slices.Equal(a.All, b.All) && sameProxyNodes(a.Nodes, b.Nodes)
+	}) {
+		return
+	}
+	m.autoDirty = true
 	m.groups = append([]protocol.ProxyGroup(nil), groups.Groups...)
 	for index := range m.groups {
 		m.groups[index].All = append([]string(nil), groups.Groups[index].All...)
@@ -187,6 +205,30 @@ func (m *Model) SetGroups(groups protocol.ProxyGroups) {
 		}
 	}
 	m.ensureFocusVisible()
+}
+
+// Stored nodes retain the first occurrence of each name. Avoid rebuilding when
+// an incoming snapshot differs only by occurrences the page already ignores.
+func sameProxyNodes(current, incoming []protocol.ProxyNode) bool {
+	if slices.Equal(current, incoming) {
+		return true
+	}
+	if len(incoming) <= len(current) {
+		return false
+	}
+	seen := make(map[string]bool, len(current))
+	index := 0
+	for _, node := range incoming {
+		if seen[node.Name] {
+			continue
+		}
+		if index >= len(current) || current[index] != node {
+			return false
+		}
+		seen[node.Name] = true
+		index++
+	}
+	return index == len(current)
 }
 
 // Update applies page results and keyboard events, including local-only Locate navigation.
@@ -329,7 +371,7 @@ func (m *Model) View() string {
 			return strings.Join(append(header, lines...), "\n")
 		}
 		inner := ui.FullSectionInner(m.width)
-		body := m.theme.Muted.Render(ui.NoProxyGroups)
+		body := m.theme.Muted.Render(m.snapshotPlaceholder("proxies", ui.NoProxyGroups))
 		if m.loadError != "" {
 			body = m.theme.Danger.Render("Unable to load proxy groups") + "\n" + m.loadError + "\n" + m.theme.Muted.Render("Waiting for automatic retry")
 		}
@@ -518,7 +560,15 @@ func (m *Model) renderNodeAtHeight(group protocol.ProxyGroup, node protocol.Prox
 	}
 	// Network/protocol metadata shares the TCP/UDP network styling.
 	metadata = ui.StyleNetwork(m.theme, metadata)
-	metadata = ansi.Wrap(metadata+"  "+renderDelay(m.theme, m.delays[node.Name], m.now), max(1, width-4), "")
+	delayName := node.Name
+	if m.groupIndex(delayName) >= 0 {
+		delayName = m.selectedLeaf(delayName)
+	}
+	delay := DelayState{}
+	if delayName != "" {
+		delay = m.delays[delayName]
+	}
+	metadata = ansi.Wrap(metadata+"  "+renderDelay(m.theme, delay, m.now), max(1, width-4), "")
 	// Reserve borders (2), padding (2), and focus/selection markers (4).
 	// Wrap before adding markers so continuation lines align with the name.
 	name := ansi.Wrap(ui.DisplayProxyName(node.Name), max(1, width-8), "")
@@ -545,6 +595,11 @@ func (m *Model) columnsFor(textW int) int {
 }
 
 func (m *Model) selectFocused() tea.Cmd {
+	if m.sharedRefresh != nil && !m.groupsFresh {
+		m.lastError = "Candidates unavailable; wait for a successful refresh"
+		return nil
+	}
+
 	if m.client == nil || m.focus.Node == "" {
 		return nil
 	}
@@ -572,7 +627,7 @@ func (m *Model) selectFocused() tea.Cmd {
 		defer cancel()
 		outcome, err := m.client.SelectProxy(ctx, id.Group, protocol.ProxySelectionRequest{OperationID: operationID, Name: id.Node, IfRevision: revision})
 		result := selectionResultMsg{warnings: outcome.WarningOutcome, group: id.Group, node: id.Node, err: err, routing: routing, epoch: epoch, subscription: subscription}
-		if routing {
+		if routing || m.sharedRefresh != nil {
 			return ui.PageResultMsg{Page: ui.PageProxies, Result: result}
 		}
 		return result
@@ -685,6 +740,11 @@ func (m *Model) enqueueFront(name string) {
 }
 
 func (m *Model) testAll() tea.Cmd {
+	if m.sharedRefresh != nil && !m.groupsFresh {
+		m.lastError = "Candidates unavailable; wait for a successful refresh"
+		return nil
+	}
+
 	m.autoQueued = make(map[string]bool)
 	for _, task := range m.delayTasks {
 		task.automatic = false
@@ -694,6 +754,11 @@ func (m *Model) testAll() tea.Cmd {
 }
 
 func (m *Model) testNode(node string) tea.Cmd {
+	if m.sharedRefresh != nil && !m.groupsFresh {
+		m.lastError = "Candidates unavailable; wait for a successful refresh"
+		return nil
+	}
+
 	if node == "" {
 		return nil
 	}
@@ -803,3 +868,24 @@ func defaultOperationID() string {
 	}
 	return fmt.Sprintf("tui-%d", fallbackOperationID.Add(1))
 }
+
+// SetSnapshotState receives the shared observer's resource presentation state.
+func (m *Model) SetSnapshotState(resource string, state ui.SnapshotState) {
+	if m.snapshotStates == nil {
+		m.snapshotStates = make(map[string]ui.SnapshotState)
+	}
+	m.snapshotStates[resource] = state
+}
+
+// SetSnapshotRefresh attaches shared-observation mode; the root schedules proxy reads.
+func (m *Model) SetSnapshotRefresh(refresh func(bool) tea.Cmd) { m.sharedRefresh = refresh }
+
+func (m *Model) snapshotPlaceholder(resource, empty string) string {
+	if state, ok := m.snapshotStates[resource]; ok {
+		return m.Placeholder(m.theme, state, empty)
+	}
+	return empty
+}
+
+// InvalidatesSnapshots retires queries started before a selection finished.
+func (selectionResultMsg) InvalidatesSnapshots() bool { return true }

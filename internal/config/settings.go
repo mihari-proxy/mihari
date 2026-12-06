@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -37,18 +38,21 @@ type LoggingSettings struct {
 }
 
 type Settings struct {
-	EgressInterface    string           `yaml:"egress-interface,omitempty"`
-	Routing            *RoutingSettings `yaml:"routing,omitempty"`
-	Schema             string           `yaml:"schema"`
-	MixedAddr          string           `yaml:"mixed-addr"`
-	ControllerAddr     string           `yaml:"controller-addr"`
-	WebAddr            string           `yaml:"web-addr"`
-	ControllerSecret   string           `yaml:"controller-secret"`
-	SystemProxyDesired bool             `yaml:"system-proxy-desired,omitempty"`
-	Tun                map[string]any   `yaml:"tun,omitempty"` // managed block; empty = unmanaged
-	CoreChannel        string           `yaml:"core-channel,omitempty"`
-	CoreChannelBundle  string           `yaml:"core-channel-bundle,omitempty"`
-	Logging            *LoggingSettings `yaml:"log,omitempty"`
+	Overrides          *protocol.ConfigOverrides `yaml:"config-overrides,omitempty"`
+	AllowLAN           bool                      `yaml:"allow-lan,omitempty"`
+	ProxyAuth          *ProxyAuthSettings        `yaml:"proxy-auth,omitempty"`
+	EgressInterface    string                    `yaml:"egress-interface,omitempty"`
+	Routing            *RoutingSettings          `yaml:"routing,omitempty"`
+	Schema             string                    `yaml:"schema"`
+	MixedAddr          string                    `yaml:"mixed-addr"`
+	ControllerAddr     string                    `yaml:"controller-addr"`
+	WebAddr            string                    `yaml:"web-addr"`
+	ControllerSecret   string                    `yaml:"controller-secret"`
+	SystemProxyDesired bool                      `yaml:"system-proxy-desired,omitempty"`
+	Tun                map[string]any            `yaml:"tun,omitempty"` // managed block; empty = unmanaged
+	CoreChannel        string                    `yaml:"core-channel,omitempty"`
+	CoreChannelBundle  string                    `yaml:"core-channel-bundle,omitempty"`
+	Logging            *LoggingSettings          `yaml:"log,omitempty"`
 }
 
 // DefaultLoggingSettings returns the logging configuration used when no override is persisted.
@@ -91,6 +95,15 @@ func (s *Settings) SetLogging(logging LoggingSettings) {
 // Clone returns a copy of Settings that does not share mutable YAML values.
 func (s Settings) Clone() Settings {
 	clone := s
+	if s.Overrides != nil {
+		clone.SetOverrides(*s.Overrides)
+	}
+	if s.ProxyAuth != nil {
+		auth := *s.ProxyAuth
+		auth.Users = slices.Clone(s.ProxyAuth.Users)
+		auth.BypassPrefixes = slices.Clone(s.ProxyAuth.BypassPrefixes)
+		clone.ProxyAuth = &auth
+	}
 	if s.Routing != nil {
 		routing := *s.Routing
 		if s.Routing.GlobalSelections != nil {
@@ -437,6 +450,7 @@ func SaveWithCommit(path string, settings Settings) (CommitResult, error) {
 	}
 	canonical := settings.Clone()
 	canonical.SetLogging(settings.EffectiveLogging())
+	canonical.SetProxyAuth(settings.EffectiveProxyAuth())
 	content, err := yaml.Marshal(canonical)
 	if err != nil {
 		return CommitResult{}, fmt.Errorf("encode settings: %w", err)
@@ -448,6 +462,12 @@ func SaveWithCommit(path string, settings Settings) (CommitResult, error) {
 }
 
 func (s Settings) Validate() error {
+	if err := ValidateOverrides(s.Overrides); err != nil {
+		return err
+	}
+	if err := ValidateProxyAuth(s.EffectiveProxyAuth()); err != nil {
+		return err
+	}
 	if err := validateRouting(s.Routing); err != nil {
 		return err
 	}
@@ -457,6 +477,9 @@ func (s Settings) Validate() error {
 	mixed, err := parseEndpoint("mixed-addr", s.MixedAddr, false)
 	if err != nil {
 		return err
+	}
+	if !s.AllowLAN && !mixed.Addr().IsLoopback() {
+		return dataError("mixed-addr must use a loopback address when allow-lan is disabled; enable Allow LAN before using a non-loopback address")
 	}
 	controller, err := parseEndpoint("controller-addr", s.ControllerAddr, true)
 	if err != nil {

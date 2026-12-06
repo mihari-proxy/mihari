@@ -62,6 +62,9 @@ func egressAvailability(state string) string {
 // HasEgressDialog lets the shell keep keyboard ownership synchronous with the dialog.
 func (m *Model) HasEgressDialog() bool { return m.egress.open }
 
+// HasInputDialog reports dialogs that own text input in the root shell.
+func (m *Model) HasInputDialog() bool { return m.egress.open || m.auth.open || m.overrides.open }
+
 // SetEgress observes a daemon snapshot without discarding a dialog's draft or revision.
 func (m *Model) SetEgress(status protocol.EgressStatus) {
 	if m.egress.loaded && status.Revision < m.egress.status.Revision {
@@ -73,12 +76,18 @@ func (m *Model) SetEgress(status protocol.EgressStatus) {
 	}
 }
 
-func (m *Model) loadEgress() tea.Cmd {
+func (m *Model) loadEgress(contexts ...context.Context) tea.Cmd {
+	if m.sharedRefresh != nil {
+		return m.sharedRefresh(false)
+	}
 	client, ok := m.client.(egressClient)
 	if !ok {
 		return nil
 	}
 	epoch, ctx := m.egress.epoch, m.ctx
+	if len(contexts) > 0 {
+		ctx = contexts[0]
+	}
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
@@ -225,6 +234,11 @@ func (m *Model) closeEgressDialog() tea.Cmd {
 }
 
 func (m *Model) applyEgress() tea.Cmd {
+	if !m.snapshotReady("egress") {
+		m.egress.result = "failed"
+		m.egress.err = "Interfaces are refreshing; wait for a successful snapshot"
+		return nil
+	}
 	client, ok := m.client.(egressClient)
 	if !ok {
 		return nil
@@ -591,3 +605,6 @@ func (m *Model) egressDialogView() string {
 	content += "\n" + body + "\n" + strings.Join(noteLines, "\n")
 	return m.theme.Dialog.Width(width).Render(content)
 }
+
+// InvalidatesSnapshots identifies a completed outbound-interface mutation.
+func (m egressResultMsg) InvalidatesSnapshots() bool { return m.mutation }

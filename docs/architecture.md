@@ -4,6 +4,8 @@
 
 ## 控制面
 
+Allow LAN 由 Manager 在 settings 中保存为可选 `allow-lan`（默认 false），通过认证本地 `/v1/onboarding` 的可选 `allow_lan` 字段读取和更新。System → Network 提供开关，沿用端点保存、revision 复查和 daemon 重启确认；开关也参与重启目标身份比较。关闭时 mixed 必须为回环地址，开启时允许 `0.0.0.0`、`::` 或具体非回环地址；controller 与 Web 地址仍限回环。启动及订阅生成均覆盖 `allow-lan` 为该已保存值，重启前以候选校验、源内容复查及原子替换同步运行配置，保留凭据校验。此开关不改变代理认证策略，不新增浏览器 mutation 权限。通配监听的本机系统代理和订阅下载连接转换为相应回环地址。端口探测固定地址协议族，并在通配地址探测前核对已知监听进程，避免 Windows 重叠绑定成功被误报为空闲。
+
 出口网卡选择由 Manager 持久化为可选 `egress-interface`，通过认证本地 GET/PATCH `/v1/egress` 供 CLI/TUI 共用。平台枚举只提供网卡快照；精确名称是选择身份，不使用持久网卡库或自动回退。生成器在克隆的有效订阅上覆盖原生接口绑定，No-Override 不注入覆盖。在线修改遵循候选校验、重载及读回、关闭活动连接、保存设置的事务顺序；恢复失败使用现有 degraded 隔离。停止时只保存，启动生成器应用。能力不暴露至浏览器，也不改变 TUN 启用的冲突确认。参见 [ADR 0006](adr/0006-native-egress-binding.md) 与[命令语义](commands.md#egress--出口网卡)。
 
 Mihari 围绕一个由守护进程持有的控制面(control plane)设计,由 CLI、TUI 和浏览器面板共享:
@@ -14,6 +16,7 @@ Mihari 围绕一个由守护进程持有的控制面(control plane)设计,由 CL
 - 守护进程可以安装、校验、托管、查询并重启 mihomo,同时将 Mihari 托管的 TCP 控制器保持在 loopback。
 - 守护进程还负责订阅持久化、有界的自动刷新、校验过的配置生成、重载回滚与离线配置切换。
 - 控制面新增只读端点 `GET /v1/service/status`,返回 mihari 自身的 OS 服务注册状态(`running`/`stopped`/`not_installed`/`unknown`);`GET /v1/core` 增加可选 `localReady`/`localVersion` 字段反映本地 core 就绪。两者均为向后兼容增量,不改变现有协议字段、onboarding `Complete` 契约或持久化格式。
+- `localReady`/`localVersion` 是 daemon 最近确认的本地核心观测：启动装配在开放控制服务前进行一次有超时的版本检测，安装、更新、回滚和重装复用各自已验证的结果；普通状态轮询只读内存。初次探测失败仍保留管理入口，显示未就绪并记录原因，由用户主动重试安装。外部删除/替换后观测允许暂时过时；实际执行仍检查权限、文件身份、内容及未完成事务。仅需摘要的文件检查采用有界缓冲流式读取，不新增定时校验。
 - `/v1` 的 `CoreStatus`、`CoreInstallResult` 增加可选 `channel`;`MutationRequest` 增加可选 `channel` 以显式指定本次安装通道。均为向后兼容增量。
 - 统一日志配置：System → Logging → Level 同时控制 Mihari 文件日志与 mihomo 全局 `log-level`，生成配置覆盖订阅值但不修改原缓存。主动可选 `debug`、`info`、`warn`、`error`。在线修改经过校验、内核确认、reload 与保存，失败补偿恢复；内核停止时保存到下次启动应用。外部内核变化每 2 秒观察：保存失败保留内核现状、显示未保存并重试最新值。仅被动采纳内核的 `silent`，保留历史文件和操作错误提示，用户可切回四档。旧版本可能拒绝已保存的 `silent`，降级前应切回支持级别或恢复兼容的停机备份。TUI/Web 实时日志筛选独立于文件级别，silent 也不限制实时订阅。网关允许单字段 `PATCH /configs {"log-level":"debug"}`，混合及未知写入仍拒绝。
 - LoggingStatus 的 `level` 保留为已保存的文件级别，可选 `core_level`、`sync_state`、`sync_message` 分别表示确认的实际值、applied/pending/unsaved/unknown 与安全提示；不放入原始错误。状态变化推进 revision，不单独推进配置 generation。受控写和外部采纳分别补偿与重试。外部采纳只保存 settings 并应用文件 logger，派生 runtime 在正常生成或每次子进程启动前更新；启动准备持有提交所有权直到 Start 返回，周期健康检查不覆盖外部日志修改。
@@ -22,6 +25,18 @@ Mihari 围绕一个由守护进程持有的控制面(control plane)设计,由 CL
 - daemon 装配失败但控制通道可 listen 时驻留降级控制面,`GET /v1/status` 的 `health` 为 `degraded`,并带可省略 `last_error`。
 - OS 服务 `Start` 等待控制通道 Ready;listen 失败则向 SCM 返回错误,不得保持假 running。
 - 托管端口预检失败时 details 可含占用 PID 与进程基名;不自动杀进程。
+
+## 系统展示观测与性能偏好
+
+F4 Performance 属于实例偏好，沿用 preferences/tui.json 与 /v1/preferences/tui，daemon 单写入、单次保存全部草稿。默认关闭普通展示的 controller 端口归属反查，观测成功后默认复用 3 秒（0–5 可调）；操作门禁、回滚前像和结果确认使用实时探测。网络观测由 Manager 管理，常规 OS 服务观测在 TUI 共享 controller 中复用；展示的当前设置/revision 另行投影。主动刷新通过相关本地 GET 的可选 fresh=1 请求绕过已完成缓存，仍允许合并有效在途执行。探测具备取消、5 秒等待期限、mutation/core 身份失效与过期结果拒绝，不新增周期后台任务。非默认 Performance 会写入旧版本严格解码器不认识的字段；降级前通过 F4 恢复默认以省略 performance。PATCH 中省略整个 performance 块保留旧策略，提供该块则替换其中两个字段，缺失标量按 JSON 零值处理。
+
+偏好保存用例以文件替换和目录同步全部完成为成功；后续同步失败要撤回文件修改并保留旧内存/revision及页面草稿，撤回的 IO 失败保留真实诊断，不虚报恢复成功。这个用例边界不改变下述 Settings 已提交 warning 规则。参见 [观测设计](superpowers/specs/2026-11-05-shared-system-observation-design.md)、[性能偏好 ADR](adr/0011-instance-performance-preferences.md)、[偏好保存 ADR](adr/0012-preference-save-sync-boundary.md)。
+
+## TUI 页面刷新需求
+
+TUI 的 Session 持有按资源隔离的普通快照 worker，页面导航与 F4 可见性发布需求，全局消费者持续保留。失去所有消费者时取消只读查询，业务操作和流式生产者保持各自生命周期。每资源最多一个在途请求，普通刷新可共享在途结果，mutation 和运行身份变化提升资源代次，禁止陈旧数据覆盖新状态；附带诊断读取纳入五秒快照预算。Session 退出取消并 join 全部新增 worker，然后再关闭日志。
+
+健康检查成功即可进入已连接状态，各资源分别呈现首轮加载、成功空或失败；旧快照只可显示，依赖候选的操作等待新鲜结果。已就绪的事件按原顺序成组应用，只合并共享视图同步；业务内容相同可跳过重建，但有效性、操作元数据和新诊断不被省略。日志、连接历史、诊断和操作结果保留顺序；不引入快照覆盖中间事件的规则。不以 Mihari 全局 revision 代替对 core 外部变化的观察。完整决策见 [页面需求刷新设计](superpowers/specs/2026-11-05-page-demand-refresh-design.md)。
 
 ## Settings 提交与降级
 
@@ -115,7 +130,7 @@ TUI 进入 System/Web GUI 时通过带认证的本地控制接口 `GET /v1/core/
 - 仅已确认的启动端口占用可开放 daemon 内部受限 onboarding 适配器，复用 Manager 的校验和原子设置事务。健康仍为 degraded，不挂载完整 RuntimeAPI；不扩大权限错误、安装事务失败等场景的可写边界。当前服务适配器不提供实例身份，端口保存后提供手动重启及重连检查，不自动操作无法核对身份的服务。
 - 新增认证只读 `GET /v1/operations/{operation_id}`（能力 `operation-status-v1`）：响应 schema、operation_id、state（running/finished/unknown），不返回请求体或内部原因。内存最多保留 256 条固定长度摘要键记录，饱和时保守 unknown；重启/淘汰亦为 unknown。覆盖 setup 的 core install、GeoIP update、onboarding update、订阅 add（含首次刷新）及 profile mutation 的完整 handler 生命周期；同 ID 所有 handler 收尾后才可能 finished。finished 不代表业务成功，取消后仍读取对应领域状态；查询绝不重放 mutation。
 - System 页面通过与 `mihari service` 相同的本地服务适配器管理 OS 服务(安装/卸载/启动/停止/重启/状态);这些操作要求进程已经提权,且不经过守护进程控制协议。当守护进程通告相应能力时,System 页面显示实时的系统代理与 TUN 状态,并通过本地控制 API 切换它们(开启外部代理或其他 TUN / mihomo 实例需要强制确认;Mihari 从不清除其他产品的代理)。
-- System 页面的 Ports Config 可修改 Mixed / Controller / Web 端口;占用按本实例 PID 显示 `Owned`,或 `Occupied by name (pid)` / `Available`。写入复用 onboarding 更新,应用后通常 `RestartRequired`。没有对应 CLI。
+- System 页面的 Ports & Authentication 可修改 Mixed / Controller / Web 端口;占用按本实例 PID 显示 `Owned`,或 `Occupied by name (pid)` / `Available`。写入复用 onboarding 更新,应用后通常 `RestartRequired`。没有对应 CLI。
 - System 页面的 Logging 区可修改 daemon-owned 的 level、最大文件大小与保留数量；更新经稳定的 `/v1/logging` 控制协议热应用，不需要 daemon restart。Logs 页的 `e` 与 System → Logging 的 **Export logs** 打开同一个本地导出对话框；导出不增加 CLI 命令；Unix 系统模式使用可选的 machine-log-snapshot-v1 控制协议。
 - System 页面在导航栏选中、按 Enter 进入之前，以只读方式检查 Mihari 的最新 GitHub Release 和 core 当前通道，并用 `当前版本 -> 最新版本 available`、`当前版本 · Up to date` 或 `ahead of <channel> <latest>` 展示结果。再次选中会重新检查；按 Enter 进入页面不会再次发起，也不会中断进行中的检查。实际更新先准备固定候选，再按真实目标版本确认；确定降级保留完整风险；未知兼容性使用简短英文说明。更新确认专用布局保留可信已安装副本的安全非标准标识 `Unknown[label]`，按副本展示，支持正文滚动且默认取消；该内部显示证据不进入版本比较、preview ID、CLI/JSON、日志或持久化。确认后，本地 updater 在控制协议之外复核候选、目标和服务定义，替换 Mihari 可执行文件并尝试同步已安装服务；该写操作要求 TUI 进程已经具备管理员/root 权限,不会自动触发 UAC 或 sudo。旧 Bubble Tea 程序先关闭工作、IPC、日志与文件所有者并恢复终端，再提交和进入新 TUI。取消与迟到准备结果由 Run 所有者清理。Unix 复用安装锁，Windows 在主程序替换、服务停止及服务副本复制边界复核；后续同步失败保留主程序已更新的部分成功状态。预览只在本次调用中存在，跨 Unix helper 调用用不透明 preview_id 绑定，不改变 daemon /v1、安装请求或 journal 格式。
 - 更新成功后，旧二进制及已完成事务残留延后到后续启动清理。daemon 取得实例所有权后经 core store 清理其管理的事务，daemon/TUI 经 app 用例清理当前 Mihari 程序旁残留；普通查询及安装验证子进程不清理。核心终态先持久保存独立的 `pending-cleanup.json`，再释放当前 journal，允许同次运行连续更新。启动清理核对记录、marker 与对象身份，保留未决或不明恢复材料；失败以 WARN 进入已有 F2 历史，不影响启动，下次再试。Unix binary-only stage 仅在候选已被发布消耗时可回收；安装证明与迁移保留树不纳入。详见 [ADR 0006](adr/0006-defer-update-residue-cleanup.md)。
@@ -200,3 +215,17 @@ MIHARI_CONTROL_CREDENTIAL=...
 本地控制请求可选 `execution_mode: "setup"`，适用端口/完成标记、核心安装、订阅添加与显式刷新、GeoIP 更新。`setup-target-v1` 仅表示已开放资源支持这套语义，不扩大端口恢复 surface 或 Web gateway 权限。Setup TUI 先检查能力，不携带旧页面 `if_revision`；旧请求省略新字段时语义不变，同时提供 `if_revision` 仍执行全局严格前提。
 
 Manager 固定本步目标，合并最新未覆盖设置并经原 mutation owner 提交。只有提交前的相关输入失效才允许最多两次追加准备，下载与选定制品复用；失败、回滚失败或未知结果不能作为内部重提理由。核心重新校验用最新设置和活动订阅生成的配置及同一核心候选，停止状态也不能跳过；核心复用在取得所有权后复查对象身份。添加并启用订阅同一步提交，失败恢复此前有效目录和运行配置。完成引导只写完成标记，跳过不写资源，其他订阅及面板不被清除。全局其他入口的 revision 误冲突另由 Issue #349 跟进。
+
+## 实例配置覆写
+
+Manager 从同一订阅快照生成已保存配置与草稿。按实例片段列表顺序执行键级操作，应用显式 DNS 和认证设置，最后写入托管字段。daemon 通过认证本地 `/v1/config-overrides` 及其分类保存、预览接口处理编辑器操作；两个认证入口沿用 `/v1/proxy-auth`。配置文本保存在可选的 settings 块中。完整预览以同一草稿和来源为分页单位，认证显隐先于分页。详见 [ADR 0013](adr/0013-instance-config-override-order.md)。
+
+## 代理认证与业务数据重置
+
+Manager 持有可选 `proxy-auth` 意图，在生成器克隆订阅后应用用户合并及免认证模式；普通状态不返回密码，显式 reveal 仅经认证本地 IPC。新增 `/v1/proxy-auth` GET/PUT 与 `/v1/data-reset` GET/POST 是独立的向后兼容接口，未改变现有 v1 DTO/退出码。浏览器不获得这些入口。
+
+认证使用既有候选文件校验、原子替换、reload 与失败恢复路径。校验期间释放 mutation 所有权，提交前重查设置 generation、订阅 catalog/hash 和 core epoch；内核缺失时不尝试执行校验程序。认证失败不能使显式启用状态退化成无密码服务。
+
+业务重置由 daemon 在 supervisor.Update 停止并回收内核后执行，使用固定受管文件清单，不删除根目录、未知文件或下载资源。business-reset.state 的 clearing 阶段保证中断后先完成清理，setup 阶段阻止初始化完成前的自动内核启动。当前进程停止 Web gateway 并要求重启 daemon，以重新绑定端口及 Controller/Web 凭据；本地控制凭据保持。启动失败可运行只提供认证重置/业务重置的恢复 Manager，拒绝其他业务 mutation，不启动内核或 Web。该路径不扩展 CLI/TUI 的业务文件写入权限。
+
+非默认 `proxy-auth` 设置块会被旧版本严格解码拒绝；降级前执行 `mihari proxy-auth reset --yes`，并先完成业务数据重置和 Setup。

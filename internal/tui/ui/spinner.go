@@ -28,3 +28,11 @@ func SpinnerFrame(now time.Time, period time.Duration) string {
 func SpinnerLabel(now time.Time, label string) string {
 	return SpinnerFrame(now, defaultSpinnerPeriod) + " " + label
 }
+
+// RenderPendingLabel renders in-flight work using the shared caution color and clock.
+func RenderPendingLabel(theme Theme, at time.Time, label string) string {
+	if at.IsZero() {
+		at = time.Unix(0, 0)
+	}
+	return theme.Warning.Render(SpinnerLabel(at, label))
+}

@@ -22,6 +22,7 @@ import (
 	"github.com/mihari-proxy/mihari/internal/diagnostics"
 	"github.com/mihari-proxy/mihari/internal/elevate"
 	"github.com/mihari-proxy/mihari/internal/logging"
+	"github.com/mihari-proxy/mihari/internal/observation"
 	"github.com/mihari-proxy/mihari/internal/platform"
 	"github.com/mihari-proxy/mihari/internal/service"
 	"github.com/mihari-proxy/mihari/internal/tui/ui"
@@ -56,6 +57,7 @@ const (
 	rowAbout              = "about"
 	rowGitHub             = "github"
 	rowMixed              = "port-mixed"
+	rowAllowLAN           = "allow-lan"
 	rowController         = "port-controller"
 	rowWeb                = "port-web"
 	rowLogLevel           = "log-level"
@@ -149,9 +151,10 @@ func (m mihariChannelResultMsg) Err() error { return m.err }
 var _ interface{ Err() error } = mihariChannelResultMsg{}
 
 type serviceStatusMsg struct {
-	status   service.StatusKind
-	elevated bool
-	err      error
+	generation uint64
+	status     service.StatusKind
+	elevated   bool
+	err        error
 }
 
 type serviceResultMsg struct {
@@ -336,6 +339,11 @@ var _ interface{ Err() error } = actionResultMsg{}
 
 // Model is the System page.
 type Model struct {
+	ui.SnapshotClock
+	snapshotStates        map[string]ui.SnapshotState
+	sharedRefresh         func(bool) tea.Cmd
+	auth                  authUI
+	overrides             overrideUI
 	egress                egressUI
 	coreVersion           coreVersionState
 	channelDiagnostic     tea.Cmd
@@ -427,9 +435,6 @@ type Model struct {
 	revealsListener func() bool
 }
 
-// RestartRequiredMsg tells the root shell to show the existing restart dialog.
-type RestartRequiredMsg struct{}
-
 type portHoldsMsg struct {
 	generation uint64
 	failures   []error
@@ -437,6 +442,7 @@ type portHoldsMsg struct {
 }
 
 type portsApplyResultMsg struct {
+	rowID  string
 	status protocol.OnboardingStatus
 	err    error
 }
@@ -488,6 +494,12 @@ func NewWithContext(ctx context.Context, client Client, svc ServiceController, n
 }
 
 func (m *Model) HelpMode() string {
+	if m.auth.open {
+		return "proxy-auth"
+	}
+	if m.overrides.open {
+		return "config-overrides"
+	}
 	if m.egress.open {
 		return "egress"
 	}
@@ -508,6 +520,12 @@ func (m *Model) HelpMode() string {
 
 // FooterHints returns edit-mode shortcuts while a port row is being typed.
 func (m *Model) FooterHints() string {
+	if m.auth.open {
+		return "Enter edit · Ctrl+S save · Esc cancel"
+	}
+	if m.overrides.open {
+		return m.overrideHint()
+	}
 	if m.egress.open {
 		return "↑/↓ select  PgUp/Dn details  Enter use  Esc close"
 	}
@@ -524,6 +542,7 @@ func (m *Model) ApplyServiceStatus(status service.StatusKind, loaded bool) {
 		return
 	}
 	m.serviceLoaded = loaded
+	m.elevated = elevate.IsElevated()
 	if loaded {
 		m.serviceStatus = status
 	}
@@ -671,6 +690,7 @@ func (m *Model) SetContentFocused(focused bool) { m.contentFocused = focused }
 
 func (m *Model) SetSize(width, height int) {
 	m.width, m.height = width, height
+	m.resizeOverrideInput()
 	m.ensureFocusVisible()
 }
 
@@ -690,7 +710,9 @@ func (m *Model) FocusFirst() {
 
 func (m *Model) SetSnapshot(status protocol.Status, core protocol.CoreStatus) {
 	if m.status.PID != status.PID {
+		m.resetOverrides()
 		m.egress = egressUI{epoch: m.egress.epoch + 1}
+		m.auth = authUI{epoch: m.auth.epoch + 1}
 	}
 	if m.status.PID != status.PID || m.core.PID != core.PID || (m.core.Status != core.Status && core.Status == "running") {
 		m.portProbeNeeded = true
@@ -700,7 +722,12 @@ func (m *Model) SetSnapshot(status protocol.Status, core protocol.CoreStatus) {
 	m.ensureFocusVisible()
 }
 
-func (m *Model) SetOnboarding(status protocol.OnboardingStatus) { m.onboarding = status }
+func (m *Model) SetOnboarding(status protocol.OnboardingStatus) {
+	if m.onboarding.MixedAddr != status.MixedAddr || m.onboarding.ControllerAddr != status.ControllerAddr || m.onboarding.WebAddr != status.WebAddr || m.onboarding.AllowLAN != status.AllowLAN {
+		m.portProbeNeeded = true
+	}
+	m.onboarding = status
+}
 
 // SetSystemProxy injects system-proxy status (tests and optional external refresh).
 func (m *Model) SetSystemProxy(status protocol.SystemProxyStatus) {
@@ -733,6 +760,20 @@ func (m *Model) ApplyRootNetworkStatus(proxy protocol.SystemProxyStatus, proxyOK
 
 func (m *Model) SetMutationsEnabled(enabled bool) {
 	if m.mutationsEnabled && !enabled {
+		m.resetOverrides()
+		if m.auth.previewCancel != nil {
+			m.auth.previewCancel()
+			m.auth.previewCancel = nil
+		}
+		m.auth.previewPending = false
+		m.auth.previewErr = "Disconnected. Reopen after reconnecting."
+		m.hideAuthSecrets()
+		m.auth.epoch++
+		m.auth.pending = false
+		m.auth.loaded = false
+		if m.auth.open {
+			m.auth.err = "Disconnected. Close and reopen after reconnecting."
+		}
 		m.egress.epoch++
 		m.egress.pending = false
 		m.egress.loaded = false
@@ -745,20 +786,24 @@ func (m *Model) SetMutationsEnabled(enabled bool) {
 
 // Load refreshes local status and checks Mihari and core versions when available.
 func (m *Model) Load() tea.Cmd {
-	return m.load(true)
+	return m.load(true, true)
 }
 
 // LoadStatus refreshes System data without starting Mihari or core version checks.
 // Entering the page uses it so a check started by selecting the page keeps running.
 func (m *Model) LoadStatus() tea.Cmd {
-	return m.load(false)
+	return m.load(false, false)
 }
 
 func (m *Model) refresh() tea.Cmd {
-	return m.LoadStatus()
+	return m.load(false, true)
 }
 
-func (m *Model) load(checkVersions bool) tea.Cmd {
+func (m *Model) load(checkVersions, fresh bool) tea.Cmd {
+	ctx := m.ctx
+	if fresh {
+		ctx = observation.WithFresh(ctx)
+	}
 	var cmds []tea.Cmd
 	if checkVersions {
 		cmds = append(cmds, m.checkCoreVersion())
@@ -766,25 +811,32 @@ func (m *Model) load(checkVersions bool) tea.Cmd {
 	if checkVersions && m.selfUpdater != nil && !m.pending {
 		cmds = append(cmds, m.checkMihariVersion())
 	}
-	if m.client != nil && m.hasCapability(protocol.CapabilityOnboarding) {
+	if m.sharedRefresh != nil {
+		cmds = append(cmds, m.sharedRefresh(false))
+		if checkVersions || fresh {
+			m.portProbeNeeded = true
+			cmds = append(cmds, m.SyncPortHolds())
+		}
+	}
+	if m.sharedRefresh == nil && m.client != nil && m.hasCapability(protocol.CapabilityOnboarding) {
 		cmds = append(cmds, func() tea.Msg {
 			status, err := m.client.Onboarding(m.ctx)
 			return onboardingResultMsg{status: status, err: err}
 		})
 	}
-	if m.service != nil {
-		cmds = append(cmds, m.loadServiceStatus())
+	if m.sharedRefresh == nil && m.service != nil {
+		cmds = append(cmds, m.loadServiceStatus(ctx))
 	}
-	if m.client != nil && m.hasCapability(protocol.CapabilitySystemProxy) {
-		cmds = append(cmds, m.loadSystemProxy())
+	if m.sharedRefresh == nil && m.client != nil && m.hasCapability(protocol.CapabilitySystemProxy) {
+		cmds = append(cmds, m.loadSystemProxy(ctx))
 	}
-	if m.client != nil && m.hasCapability(protocol.CapabilityTUN) {
-		cmds = append(cmds, m.loadTun())
+	if m.sharedRefresh == nil && m.client != nil && m.hasCapability(protocol.CapabilityTUN) {
+		cmds = append(cmds, m.loadTun(ctx))
 	}
-	if m.client != nil && m.hasCapability(protocol.CapabilityEgress) {
-		cmds = append(cmds, m.loadEgress())
+	if m.sharedRefresh == nil && m.client != nil && m.hasCapability(protocol.CapabilityEgress) {
+		cmds = append(cmds, m.loadEgress(ctx))
 	}
-	if m.client != nil && m.hasCapability(protocol.CapabilityWebGUI) {
+	if m.sharedRefresh == nil && m.client != nil && m.hasCapability(protocol.CapabilityWebGUI) {
 		cmds = append(cmds, m.loadWebGUI())
 	}
 	switch len(cmds) {
@@ -844,28 +896,61 @@ func (m *Model) invalidateMihariCheck() {
 	m.selfCheckLoaded = false
 }
 
-func (m *Model) loadServiceStatus() tea.Cmd {
+func (m *Model) loadServiceStatus(contexts ...context.Context) tea.Cmd {
+	ctx := m.ctx
+	if len(contexts) > 0 {
+		ctx = contexts[0]
+	}
+	generation := uint64(0)
+	if c, ok := m.service.(interface{ ObservationGeneration() uint64 }); ok {
+		generation = c.ObservationGeneration()
+	}
 	return func() tea.Msg {
-		status, err := m.service.Status()
-		return serviceStatusMsg{status: status, elevated: elevate.IsElevated(), err: err}
+		var status service.StatusKind
+		var err error
+		if backend, ok := m.service.(interface {
+			StatusContext(context.Context) (service.StatusKind, error)
+		}); ok {
+			status, err = backend.StatusContext(ctx)
+		} else {
+			status, err = m.service.Status()
+		}
+		return serviceStatusMsg{status: status, elevated: elevate.IsElevated(), err: err, generation: generation}
 	}
 }
 
-func (m *Model) loadSystemProxy() tea.Cmd {
+func (m *Model) loadSystemProxy(contexts ...context.Context) tea.Cmd {
+	if m.sharedRefresh != nil {
+		return m.sharedRefresh(false)
+	}
+	ctx := m.ctx
+	if len(contexts) > 0 {
+		ctx = contexts[0]
+	}
 	return func() tea.Msg {
-		status, err := m.client.SystemProxy(m.ctx)
+		status, err := m.client.SystemProxy(ctx)
 		return systemProxyStatusMsg{status: status, err: err}
 	}
 }
 
-func (m *Model) loadTun() tea.Cmd {
+func (m *Model) loadTun(contexts ...context.Context) tea.Cmd {
+	if m.sharedRefresh != nil {
+		return m.sharedRefresh(false)
+	}
+	ctx := m.ctx
+	if len(contexts) > 0 {
+		ctx = contexts[0]
+	}
 	return func() tea.Msg {
-		status, err := m.client.Tun(m.ctx)
+		status, err := m.client.Tun(ctx)
 		return tunStatusMsg{status: status, err: err}
 	}
 }
 
 func (m *Model) loadWebGUI() tea.Cmd {
+	if m.sharedRefresh != nil {
+		return m.sharedRefresh(false)
+	}
 	return func() tea.Msg {
 		status, err := m.client.WebGUI(m.ctx)
 		return webGUIStatusMsg{status: status, err: err}
@@ -892,6 +977,38 @@ func (m *Model) Update(message tea.Msg) (page ui.Page, command tea.Cmd) {
 		m.ensureFocusVisible()
 	}()
 	switch typed := message.(type) {
+	case resetPreviewMsg:
+		if typed.err != nil {
+			m.markRowOutcome("data-reset", false, actionErrorDetail(typed.err, "Could not preview data reset"))
+			return m, nil
+		}
+		return m, m.confirmDataReset(typed.preview)
+	case resetConfirmedMsg:
+		return m, m.runDataReset(typed.preview)
+	case resetResultMsg:
+		m.clearRowPending()
+		if typed.err != nil {
+			m.markRowOutcome("data-reset", false, actionErrorDetail(typed.err, "Reset interrupted; review a new preview to retry"))
+			return m, nil
+		}
+		m.auth = authUI{epoch: m.auth.epoch + 1}
+		return m, tea.Batch(func() tea.Msg { return ui.RuntimeRevisionMsg{Revision: typed.result.Revision} }, func() tea.Msg { return ui.RouteRequestMsg{Page: ui.PageSetup} })
+	case overrideStatusMsg:
+		return m, m.handleOverrideStatus(typed)
+	case overridePreviewMsg:
+		m.handleOverridePreview(typed)
+		return m, nil
+	case overrideImportMsg:
+		return m, m.handleOverrideImport(typed)
+	case authResultMsg:
+		return m, m.handleAuthResult(typed)
+	case authPreviewDueMsg:
+		return m, m.loadAuthPreview(typed)
+	case authPreviewResultMsg:
+		m.handleAuthPreview(typed)
+		return m, nil
+	case authResetConfirmedMsg:
+		return m, m.authSave(true)
 	case egressResultMsg:
 		return m, m.handleEgressResult(typed)
 	case ui.LoggingSyncMsg:
@@ -1052,19 +1169,29 @@ func (m *Model) Update(message tea.Msg) (page ui.Page, command tea.Cmd) {
 		m.reconcilePortOwners()
 		return m, nil
 	case portsApplyResultMsg:
+		rowID := typed.rowID
+		if rowID == "" {
+			rowID = m.focusID
+		}
 		m.clearRowPending()
 		if typed.err != nil {
-			m.markRowOutcome(m.focusID, false, ui.PortsApplyFailed)
+			if typed.status.MixedAddr != "" {
+				m.onboarding = typed.status
+			}
+			m.markRowOutcome(rowID, false, ui.PortsApplyFailed)
 			return m, m.rowSpinCmdIfNeeded()
 		}
 		m.onboarding = typed.status
-		m.markRowOutcome(m.focusID, true, "")
+		m.markRowOutcome(rowID, true, "")
 		cmds := []tea.Cmd{m.probePortHolds(), m.rowSpinCmdIfNeeded()}
 		if typed.status.RestartRequired {
-			cmds = append(cmds, func() tea.Msg { return RestartRequiredMsg{} })
+			cmds = append(cmds, func() tea.Msg { return ui.ApplySavedEndpointsMsg{Page: ui.PageSystem, Status: typed.status} })
 		}
 		return m, tea.Batch(cmds...)
 	case serviceStatusMsg:
+		if c, ok := m.service.(interface{ ObservationGeneration() uint64 }); ok && typed.generation != 0 && typed.generation != c.ObservationGeneration() {
+			return m, nil
+		}
 		m.serviceLoaded = true
 		m.elevated = typed.elevated
 		if typed.err != nil {
@@ -1256,6 +1383,12 @@ func (m *Model) Update(message tea.Msg) (page ui.Page, command tea.Cmd) {
 	}
 
 	key, ok := message.(tea.KeyPressMsg)
+	if m.auth.open {
+		return m, m.updateAuth(message)
+	}
+	if m.overrides.open {
+		return m, m.updateOverrides(message)
+	}
 	if m.egress.open {
 		return m, m.updateEgressDialog(message)
 	}
@@ -1298,6 +1431,12 @@ func (m *Model) Update(message tea.Msg) (page ui.Page, command tea.Cmd) {
 			return m, nil
 		}
 		switch m.focusID {
+		case "data-reset":
+			return m, m.previewDataReset()
+		case "config-overrides":
+			return m, m.openOverrides()
+		case "proxy-auth":
+			return m, m.openAuth()
 		case "egress":
 			return m, m.openEgressDialog()
 		case rowZashboard:
@@ -1357,6 +1496,8 @@ func (m *Model) Update(message tea.Msg) (page ui.Page, command tea.Cmd) {
 			return m, m.confirmSystemProxyToggle()
 		case rowTUNAction:
 			return m, m.confirmTunToggle()
+		case rowAllowLAN:
+			return m, m.confirmAllowLANToggle()
 		case rowGitHub:
 			return m, m.openGitHub()
 		case rowMixed, rowController, rowWeb:
@@ -1447,6 +1588,20 @@ func (m *Model) handleTunActionResult(typed tunActionResultMsg) (ui.Page, tea.Cm
 }
 
 func (m *Model) View() (view string) {
+	if m.auth.open {
+		if m.auth.background == nil || m.auth.backgroundWidth != m.width || m.auth.backgroundHeight != m.height {
+			m.auth.background = ui.PrepareOverlay(m.theme, m.systemView(), m.authViewportWidth(), m.height)
+			m.auth.backgroundWidth, m.auth.backgroundHeight = m.width, m.height
+		}
+		return m.auth.background.Center(m.authView())
+	}
+	return m.systemView()
+}
+
+func (m *Model) systemView() (view string) {
+	if m.overrides.open {
+		return m.overrideView()
+	}
 	defer func() {
 		if m.egress.open {
 			view = ui.CenterOverlay(m.theme, view, m.egressDialogView(), m.width, m.height)
@@ -1495,7 +1650,7 @@ func (m *Model) buildSectionContent() (lines []string, focusStart, focusEnd int)
 			marker = ui.FocusMarker
 		}
 		labelPart := marker + item.label
-		value := item.value
+		value := m.snapshotRowValue(item.id, item.value)
 		switch {
 		case m.editID == rowLogLevel && item.id == rowLogLevel:
 			value = m.loggingLevelEditorView(clock)
@@ -1522,15 +1677,24 @@ func (m *Model) buildSectionContent() (lines []string, focusStart, focusEnd int)
 				value = ui.RenderCopySentLines(m.theme.BrightYellow)
 			case m.outcomeOK:
 				value = ui.RenderStatusChip(m.theme, ui.StatusChipDone, ui.DoneLabel)
+				if item.id == rowMixed || item.id == rowController || item.id == rowWeb {
+					value = m.snapshotRowValue(item.id, item.value) + "  " + value
+				}
 			default:
 				value = ui.RenderStatusChip(m.theme, ui.StatusChipFailed, ui.FailedLabel)
 				if m.outcomeDetail != "" {
-					value += "  " + m.theme.Danger.Render(ui.TruncateVisible(m.outcomeDetail, 48))
+					detail := ui.TruncateVisible(m.outcomeDetail, 48)
+					if m.outcomeDetail == diagnostics.GitHubRateLimitSummary {
+						// Account for the two spaces before both the badge and its detail.
+						detailWidth := ui.SectionTextWidth(inner) - lipgloss.Width(labelPart) - lipgloss.Width(value) - 4
+						detail = ui.TruncateVisible(m.outcomeDetail, detailWidth)
+					}
+					value += "  " + m.theme.Danger.Render(detail)
 				}
 			}
 		}
 		if isLoggingRow(item.id) && m.editID != item.id && ((m.pending && m.pendingRow == item.id && m.pendingNote != "") || m.outcomeRow == item.id) {
-			value = item.value + "  " + value
+			value = m.snapshotRowValue(item.id, item.value) + "  " + value
 		}
 		if value != "" {
 			value = "  " + value
@@ -1581,6 +1745,9 @@ func (m *Model) rows() []row {
 	core := fmt.Sprintf("Status %s\nVersion %s\nPID %d\nRestarts %d\n%s", valueOr(m.core.Status, ui.UnknownLabel), valueOr(m.core.Version, ui.UnknownLabel), m.core.PID, m.core.Restarts, formatUpSinceDetail(m.core.StartedAt))
 	rows := m.portRows()
 	rows = append(rows, m.networkRows()...)
+	if m.hasCapability(protocol.CapabilityConfigOverrides) {
+		rows = append(rows, row{id: "config-overrides", section: "Configuration", label: "Configuration Overrides", detail: "Edit authentication, DNS and ordered YAML fragments"})
+	}
 	rows = append(rows, row{id: rowDaemon, section: ui.DaemonSectionTitle, label: ui.DaemonLabel, value: daemonValue(m.theme, m.status, !m.mutationsEnabled), detail: daemon})
 	rows = append(rows, m.panelRows()...)
 	rows = append(rows, m.mihariChannelRow())
@@ -1603,12 +1770,16 @@ func (m *Model) rows() []row {
 }
 
 func (m *Model) maintenanceRows() []row {
-	return []row{{
+	rows := []row{{
 		id:      rowCompleteUninstall,
 		section: ui.MaintenanceSectionTitle,
 		label:   ui.CompleteUninstallLabel,
 		detail:  ui.CompleteUninstallImpact,
 	}}
+	if m.hasCapability(protocol.CapabilityDataReset) {
+		rows = append([]row{{id: "data-reset", section: ui.MaintenanceSectionTitle, label: "Reset Mihari Data", detail: "Clear business data; retain installation, downloaded resources and logs"}}, rows...)
+	}
+	return rows
 }
 
 func (m *Model) previewCompleteUninstall() tea.Cmd {
@@ -1742,11 +1913,19 @@ func (m *Model) mihariUpdateRow() row {
 }
 
 func (m *Model) portRows() []row {
-	return []row{
+	rows := []row{
 		m.portRow(rowMixed, ui.MixedLabel, m.onboarding.MixedAddr, m.core.PID),
 		m.portRow(rowController, ui.ControllerPortLabel, m.onboarding.ControllerAddr, m.core.PID),
 		m.portRow(rowWeb, ui.WebPortLabel, m.onboarding.WebAddr, m.status.PID),
 	}
+	if m.hasCapability(protocol.CapabilityProxyAuth) {
+		value := "Configure"
+		if m.auth.loaded {
+			value = fmt.Sprintf("%s · %d users", m.auth.status.Config.Mode, len(m.auth.status.Users))
+		}
+		rows = append(rows, row{id: "proxy-auth", section: ui.PortsConfigSectionTitle, label: "Proxy Authentication", value: value, detail: "Manage proxy users and authentication bypass"})
+	}
+	return rows
 }
 
 func (m *Model) portRow(id, label, addr string, ownerPID int) row {
@@ -1920,6 +2099,17 @@ func (m *Model) networkRows() []row {
 			}
 		}
 		rows = append(rows, row{id: "egress", section: section, label: "Outbound Interface Override", value: value, detail: "Override the outbound interface binding"})
+	}
+	if m.hasCapability(protocol.CapabilityOnboarding) {
+		value := ui.StatusDot(m.theme, ui.ToneNeutral, ui.DisabledLabel)
+		if m.onboarding.AllowLAN {
+			value = ui.StatusDot(m.theme, ui.TonePositive, ui.EnabledLabel)
+		}
+		if m.onboarding.RestartRequired {
+			value += " · Restart required"
+		}
+		rows = append(rows, row{id: rowAllowLAN, section: section, label: "Allow LAN", value: value,
+			detail: "Enter to toggle. Enable before setting Mixed to 0.0.0.0 or another non-loopback address. Uses the saved Mixed address; does not add proxy authentication. Requires a daemon restart."})
 	}
 	return rows
 }
@@ -2247,6 +2437,9 @@ func (m *Model) errorChromeLines() []string {
 }
 
 func (m *Model) ensureFocusVisible() {
+	if m.auth.open || m.overrides.open {
+		return
+	}
 	lines, focusStart, focusEnd := m.buildSectionContent()
 	avail := m.height - len(m.errorChromeLines())
 	m.scrollY = ui.EnsureLineVisible(m.scrollY, avail, len(lines), focusStart, focusEnd)
@@ -2859,6 +3052,10 @@ func (m *Model) confirmPortEdit() tea.Cmd {
 		m.lastError = ui.InvalidPortEndpoint
 		return m.localFailure("endpoints.validate", ui.InvalidPortEndpoint, err)
 	}
+	if err := ui.ValidateMixedLAN(mixed, m.onboarding.AllowLAN); err != nil {
+		m.lastError = err.Error()
+		return m.localFailure("endpoints.validate", "Invalid mixed / Allow LAN combination", err)
+	}
 	occupied := [3]bool{
 		m.portHolds[rowMixed].Kind == ui.PortHoldOccupied,
 		m.portHolds[rowController].Kind == ui.PortHoldOccupied,
@@ -2873,20 +3070,30 @@ func (m *Model) confirmPortEdit() tea.Cmd {
 	if mixed == m.onboarding.MixedAddr && controller == m.onboarding.ControllerAddr && web == m.onboarding.WebAddr {
 		return m.cancelPortEdit()
 	}
+	rowID := m.editID
 	_ = m.cancelPortEdit()
-	revision, operationID := m.onboarding.Revision, m.newOperationID()
+	baseline := m.onboarding
 	request := protocol.OnboardingUpdateRequest{
-		OperationID: operationID, IfRevision: &revision,
-		MixedAddr: &mixed, ControllerAddr: &controller, WebAddr: &web,
+		OperationID: m.newOperationID(),
 	}
+	if mixed != baseline.MixedAddr {
+		request.MixedAddr = &mixed
+	}
+	if controller != baseline.ControllerAddr {
+		request.ControllerAddr = &controller
+	}
+	if web != baseline.WebAddr {
+		request.WebAddr = &web
+	}
+	ctx, client := m.ctx, m.client
 	return func() tea.Msg {
 		return ui.ActionIntentMsg{
 			Action: ui.ActionApplyEndpointChange, Page: ui.PageSystem, Capability: protocol.CapabilityOnboarding,
 			Key: "system:ports", Title: ui.ReplaceConfigurationTitle, Object: ui.PortsConfigSectionTitle,
-			Impact: ui.ReplaceConfigurationImpact, Rollback: ui.ReplaceConfigurationRollback,
+			Impact: "Save changed ports and restart the installed Mihari service to apply them. Active connections will be interrupted. Administrator/root privileges are required for automatic restart.", Rollback: "Saved ports remain in place if the service restart fails.",
 			Execute: func() tea.Msg {
-				status, err := m.client.UpdateOnboarding(m.ctx, request)
-				return portsApplyResultMsg{status: status, err: err}
+				status, err := applyPortUpdate(ctx, client, baseline, request)
+				return portsApplyResultMsg{rowID: rowID, status: status, err: err}
 			},
 		}
 	}
@@ -3156,6 +3363,9 @@ func (m *Model) runAction(start actionStartMsg) tea.Cmd {
 }
 
 func (m *Model) loadCore() tea.Cmd {
+	if m.sharedRefresh != nil {
+		return m.sharedRefresh(false)
+	}
 	if m.client == nil || !m.hasCapability(protocol.CapabilityCore) {
 		return nil
 	}
@@ -3474,4 +3684,46 @@ func defaultOperationID() string {
 		return "tui-system-" + hex.EncodeToString(raw[:])
 	}
 	return fmt.Sprintf("tui-system-%d-%d", time.Now().UnixNano(), fallbackOperationID.Add(1))
+}
+
+// SetSnapshotRefresh uses the root's shared ordinary snapshot owner.
+func (m *Model) SetSnapshotRefresh(refresh func(bool) tea.Cmd) { m.sharedRefresh = refresh }
+
+// SetSnapshotState distinguishes initial fetches and failures from empty values.
+func (m *Model) SetSnapshotState(resource string, state ui.SnapshotState) {
+	if m.snapshotStates == nil {
+		m.snapshotStates = make(map[string]ui.SnapshotState)
+	}
+	m.snapshotStates[resource] = state
+}
+func (m *Model) snapshotRowValue(rowID, value string) string {
+	resource := ""
+	switch rowID {
+	case rowCore, rowCoreChannel:
+		resource = "core"
+	case rowSystemProxy:
+		resource = "system-proxy"
+	case rowTUN:
+		resource = "tun"
+	case "egress":
+		resource = "egress"
+	case rowZashboard, rowMetaCubeXD:
+		resource = "web-gui"
+	case rowMixed, rowController, rowWeb, rowAllowLAN:
+		resource = "onboarding"
+	case rowLogLevel, rowLogMaxSize, rowLogMaxFiles:
+		resource = "logging"
+	}
+	if state, ok := m.snapshotStates[resource]; ok && !state.Loaded {
+		return m.Placeholder(m.theme, state, "")
+	}
+	return value
+}
+
+func (m *Model) snapshotReady(resource string) bool {
+	if m.sharedRefresh == nil {
+		return true
+	}
+	state, ok := m.snapshotStates[resource]
+	return ok && state.Loaded && !state.Pending && state.Failure == ""
 }

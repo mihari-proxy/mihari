@@ -15,16 +15,21 @@ import (
 type EventKind string
 
 const (
-	EventDiagnostics   EventKind = "diagnostics"
-	EventStatus        EventKind = "status"
-	EventCore          EventKind = "core"
-	EventSubscriptions EventKind = "subscriptions"
-	EventProxies       EventKind = "proxies"
-	EventRouting       EventKind = "routing"
-	EventPreferences   EventKind = "preferences"
-	EventRules         EventKind = "rules"
-	EventRuleProviders EventKind = "rule-providers"
-	EventWebGUI        EventKind = "web-gui"
+	EventSnapshotLoading EventKind = "snapshot-loading"
+	EventSystemProxy     EventKind = "system-proxy"
+	EventTUN             EventKind = "tun"
+	EventEgress          EventKind = "egress"
+	EventOnboarding      EventKind = "onboarding"
+	EventDiagnostics     EventKind = "diagnostics"
+	EventStatus          EventKind = "status"
+	EventCore            EventKind = "core"
+	EventSubscriptions   EventKind = "subscriptions"
+	EventProxies         EventKind = "proxies"
+	EventRouting         EventKind = "routing"
+	EventPreferences     EventKind = "preferences"
+	EventRules           EventKind = "rules"
+	EventRuleProviders   EventKind = "rule-providers"
+	EventWebGUI          EventKind = "web-gui"
 	// EventLogging carries an epoch-tagged daemon Logging snapshot.
 	EventLogging       EventKind = "logging"
 	EventTraffic       EventKind = "traffic"
@@ -37,21 +42,31 @@ const (
 )
 
 type Event struct {
+	Onboarding  protocol.OnboardingStatus
+	Resource    EventKind
+	Generation  uint64
+	Scheduled   bool
+	Discarded   bool
+	SystemProxy protocol.SystemProxyStatus
+	TUN         protocol.TunStatus
+	Egress      protocol.EgressStatus
+	Batch       []Event
 	Diagnostics protocol.DiagnosticList
 	// DiagnosticQuery distinguishes history lookup errors from stream failures.
 	DiagnosticQuery bool
 	Kind            EventKind
 	ObservedAt      time.Time
 	Attempt         int
-	Status          protocol.Status
-	Core            protocol.CoreStatus
-	Subscriptions   protocol.SubscriptionList
-	Proxies         protocol.ProxyGroups
-	Routing         protocol.RoutingStatus
-	Preferences     protocol.TUIPreferences
-	Rules           protocol.RuleList
-	RuleProviders   protocol.RuleProviderList
-	WebGUI          protocol.WebGUIStatus
+	// Status identifies the daemon that supplied a resource or stream event.
+	Status        protocol.Status
+	Core          protocol.CoreStatus
+	Subscriptions protocol.SubscriptionList
+	Proxies       protocol.ProxyGroups
+	Routing       protocol.RoutingStatus
+	Preferences   protocol.TUIPreferences
+	Rules         protocol.RuleList
+	RuleProviders protocol.RuleProviderList
+	WebGUI        protocol.WebGUIStatus
 	// Logging contains the daemon logging status associated with the event.
 	Logging     protocol.LoggingStatus
 	Traffic     protocol.TrafficSample
@@ -64,6 +79,7 @@ type Event struct {
 }
 
 type Options struct {
+	snapshotClock snapshotClock
 	// Reporter is the optional owner-provided diagnostic output.
 	Reporter         diagnostics.Reporter
 	Backoff          func(attempt int) time.Duration
@@ -71,10 +87,13 @@ type Options struct {
 	EventBufferSize  int
 	// PollInterval is the cadence for re-polling status snapshots (status, core,
 	// proxies, subscriptions, ...) while the push streams stay connected.
-	PollInterval time.Duration
+	PollInterval    time.Duration
+	SnapshotTimeout time.Duration
 }
 
 type Session struct {
+	refresh               *refreshRequests
+	owners                chan snapshotOwner
 	diagnosticInstance    string
 	diagnosticSequence    uint64
 	diagnosticUnsupported bool
@@ -97,6 +116,9 @@ type Session struct {
 	loggingCapability      bool
 	loggingCapabilityKnown bool
 	routingCapability      bool
+	daemonIdentityKnown    bool
+	daemonPID              int
+	daemonStartedAt        time.Time
 }
 
 func New(client Client, options Options) *Session {
@@ -113,7 +135,7 @@ func New(client Client, options Options) *Session {
 		options.PollInterval = time.Second
 	}
 	return &Session{
-		client: client, options: options,
+		client: client, options: options, refresh: newRefreshRequests(), owners: make(chan snapshotOwner, 16),
 		done: make(chan struct{}), events: make(chan Event, options.EventBufferSize),
 		control: make(chan Event, 16), ordered: make(chan Event, options.OrderedQueueSize),
 		traffic: make(chan Event, 1), memory: make(chan Event, 1),
@@ -154,7 +176,10 @@ func (s *Session) run(ctx context.Context) {
 		defer dispatch.Done()
 		s.dispatch(ctx)
 	}()
+	schedulerDone := make(chan struct{})
+	go func() { defer close(schedulerDone); s.schedule(ctx) }()
 	s.supervise(ctx)
+	<-schedulerDone
 	dispatch.Wait()
 	close(s.events)
 	close(s.done)
@@ -167,7 +192,7 @@ func (s *Session) supervise(ctx context.Context) {
 	}
 	attempt := 0
 	for ctx.Err() == nil {
-		status, err := s.client.Status(ctx)
+		status, err := s.readStatus(ctx)
 		if err != nil {
 			attempt++
 			if !s.putReconnecting(ctx, attempt, err) || !waitBackoff(ctx, s.options.Backoff(attempt)) {
@@ -179,8 +204,13 @@ func (s *Session) supervise(ctx context.Context) {
 		// Status is the daemon transport health boundary. Capability snapshots
 		// backed by mihomo may fail while its controller starts or restarts; keep
 		// the daemon connected and retry those snapshots during supervision.
-		_ = s.pollStatus(ctx, status)
+		if !s.putStatus(ctx, status) {
+			return
+		}
 		if !putOrdered(ctx, s.control, Event{Kind: EventConnected}) {
+			return
+		}
+		if !s.notifySnapshots(ctx, status) {
 			return
 		}
 		err = s.waitStartupNetwork(ctx, status)
@@ -213,14 +243,14 @@ func (s *Session) waitStartupNetwork(ctx context.Context, status protocol.Status
 			return ctx.Err()
 		case <-ticker.C:
 		}
-		next, err := s.client.Status(ctx)
+		next, err := s.readStatus(ctx)
 		if err != nil {
 			return err
 		}
 		status = next
 		// Snapshot errors after a healthy status remain nonfatal, as in the
 		// ordinary session poll. Cancellation is handled by the owner.
-		_ = s.pollStatus(ctx, status)
+		s.publishStatus(ctx, status)
 	}
 	return ctx.Err()
 }
@@ -281,7 +311,7 @@ func (s *Session) pollSnapshots(ctx context.Context, status protocol.Status) err
 			return ctx.Err()
 		}
 		failures = append(failures, err)
-		if !putOrdered(ctx, s.control, Event{Kind: EventCore, Core: coreStatus, Err: err}) {
+		if !putOrdered(ctx, s.control, Event{Kind: EventCore, Status: status, Core: coreStatus, Err: err}) {
 			return ctx.Err()
 		}
 	}
@@ -291,7 +321,7 @@ func (s *Session) pollSnapshots(ctx context.Context, status protocol.Status) err
 			return ctx.Err()
 		}
 		failures = append(failures, err)
-		if !putOrdered(ctx, s.control, Event{Kind: EventSubscriptions, Subscriptions: subscriptions, Err: err}) {
+		if !putOrdered(ctx, s.control, Event{Kind: EventSubscriptions, Status: status, Subscriptions: subscriptions, Err: err}) {
 			return ctx.Err()
 		}
 	}
@@ -301,7 +331,7 @@ func (s *Session) pollSnapshots(ctx context.Context, status protocol.Status) err
 			return ctx.Err()
 		}
 		failures = append(failures, err)
-		if !putOrdered(ctx, s.control, Event{Kind: EventProxies, Proxies: proxies, Epoch: s.loggingEpoch, Err: err}) {
+		if !putOrdered(ctx, s.control, Event{Kind: EventProxies, Status: status, Proxies: proxies, Epoch: s.loggingEpoch, Err: err}) {
 			return ctx.Err()
 		}
 	}
@@ -311,7 +341,7 @@ func (s *Session) pollSnapshots(ctx context.Context, status protocol.Status) err
 			return ctx.Err()
 		}
 		failures = append(failures, err)
-		if !putOrdered(ctx, s.control, Event{Kind: EventRules, Rules: rules, Err: err}) {
+		if !putOrdered(ctx, s.control, Event{Kind: EventRules, Status: status, Rules: rules, Err: err}) {
 			return ctx.Err()
 		}
 	}
@@ -321,7 +351,7 @@ func (s *Session) pollSnapshots(ctx context.Context, status protocol.Status) err
 			return ctx.Err()
 		}
 		failures = append(failures, err)
-		if !putOrdered(ctx, s.control, Event{Kind: EventRuleProviders, RuleProviders: providers, Err: err}) {
+		if !putOrdered(ctx, s.control, Event{Kind: EventRuleProviders, Status: status, RuleProviders: providers, Err: err}) {
 			return ctx.Err()
 		}
 	}
@@ -331,7 +361,7 @@ func (s *Session) pollSnapshots(ctx context.Context, status protocol.Status) err
 			return ctx.Err()
 		}
 		failures = append(failures, err)
-		if !putOrdered(ctx, s.control, Event{Kind: EventPreferences, Preferences: preferences, Err: err}) {
+		if !putOrdered(ctx, s.control, Event{Kind: EventPreferences, Status: status, Preferences: preferences, Err: err}) {
 			return ctx.Err()
 		}
 	}
@@ -341,7 +371,7 @@ func (s *Session) pollSnapshots(ctx context.Context, status protocol.Status) err
 			return ctx.Err()
 		}
 		failures = append(failures, err)
-		if !putOrdered(ctx, s.control, Event{Kind: EventWebGUI, WebGUI: webGUI, Err: err}) {
+		if !putOrdered(ctx, s.control, Event{Kind: EventWebGUI, Status: status, WebGUI: webGUI, Err: err}) {
 			return ctx.Err()
 		}
 	}
@@ -355,6 +385,18 @@ func (s *Session) pollStatus(ctx context.Context, status protocol.Status) error 
 	return s.poll(ctx, status)
 }
 
+func (s *Session) publishStatus(ctx context.Context, status protocol.Status) bool {
+	return s.putStatus(ctx, status) && s.notifySnapshots(ctx, status)
+}
+func (s *Session) notifySnapshots(ctx context.Context, status protocol.Status) bool {
+	select {
+	case s.owners <- snapshotOwner{status: status, epoch: s.loggingEpoch, online: true}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 func (s *Session) putStatus(ctx context.Context, status protocol.Status) bool {
 	s.observeLoggingCapability(status)
 	return putOrdered(ctx, s.control, Event{Kind: EventStatus, Status: status, Epoch: s.loggingEpoch})
@@ -363,9 +405,16 @@ func (s *Session) putStatus(ctx context.Context, status protocol.Status) bool {
 func (s *Session) observeLoggingCapability(status protocol.Status) {
 	present := slices.Contains(status.Capabilities, protocol.CapabilityLogging)
 	routing := slices.Contains(status.Capabilities, protocol.CapabilityRouting)
-	if (s.loggingCapabilityKnown && s.loggingCapability && !present) || (s.routingCapability && !routing) {
+	identityKnown := status.PID > 0 || !status.StartedAt.IsZero()
+	ownerChanged := identityKnown && s.daemonIdentityKnown && (s.daemonPID != status.PID || !s.daemonStartedAt.Equal(status.StartedAt))
+	if ownerChanged || (s.loggingCapabilityKnown && s.loggingCapability && !present) || (s.routingCapability && !routing) {
 		s.loggingEpoch++
 		s.loggingRevision = nil
+	}
+	if identityKnown {
+		s.daemonIdentityKnown = true
+		s.daemonPID = status.PID
+		s.daemonStartedAt = status.StartedAt
 	}
 	s.routingCapability = routing
 	s.loggingCapability = present
@@ -384,7 +433,7 @@ func (s *Session) pollLogging(ctx context.Context, status protocol.Status) {
 	if ctx.Err() != nil {
 		return
 	}
-	if !putOrdered(ctx, s.control, Event{Kind: EventLogging, Logging: observed, Epoch: requestEpoch, Err: err}) || err != nil {
+	if !putOrdered(ctx, s.control, Event{Kind: EventLogging, Status: status, Logging: observed, Epoch: requestEpoch, Err: err}) || err != nil {
 		return
 	}
 	if requestEpoch == s.loggingEpoch {
@@ -395,6 +444,11 @@ func (s *Session) pollLogging(ctx context.Context, status protocol.Status) {
 
 func (s *Session) putReconnecting(ctx context.Context, attempt int, err error) bool {
 	s.loggingEpoch++
+	select {
+	case s.owners <- snapshotOwner{epoch: s.loggingEpoch}:
+	case <-ctx.Done():
+		return false
+	}
 	s.loggingRevision = nil
 	s.loggingCapability = false
 	s.loggingCapabilityKnown = false
@@ -410,7 +464,7 @@ func (s *Session) pollRouting(ctx context.Context, status protocol.Status) {
 		return
 	}
 	observed, err := client.Routing(ctx)
-	putOrdered(ctx, s.control, Event{Kind: EventRouting, Routing: observed, Epoch: s.loggingEpoch, Err: err})
+	putOrdered(ctx, s.control, Event{Kind: EventRouting, Status: status, Routing: observed, Epoch: s.loggingEpoch, Err: err})
 }
 
 // superviseStreams keeps the push streams resident for the whole daemon
@@ -439,7 +493,8 @@ func (s *Session) superviseStreams(ctx context.Context) error {
 		case <-streamHealthy:
 		default:
 		}
-		go func() { streamErr <- s.runStreams(streamCtx, streamHealthy) }()
+		owner := protocol.Status{PID: s.daemonPID, StartedAt: s.daemonStartedAt}
+		go func() { streamErr <- s.runStreams(streamCtx, streamHealthy, owner) }()
 	}
 	startStreams()
 	streamAttempt := 0
@@ -463,13 +518,13 @@ func (s *Session) superviseStreams(ctx context.Context) error {
 			if err != nil && !putOrdered(ctx, s.control, Event{Kind: EventDiagnostics, Err: err}) {
 				return ctx.Err()
 			}
-			status, statusErr := s.client.Status(streamCtx)
+			status, statusErr := s.readStatus(streamCtx)
 			if statusErr != nil {
 				// The fresh health probe owns the reconnect diagnosis. Keeping
 				// a stale stream error first would hide credential/path failures.
 				return statusErr
 			}
-			if !s.putStatus(streamCtx, status) {
+			if !s.publishStatus(streamCtx, status) {
 				return streamCtx.Err()
 			}
 			streamAttempt++
@@ -481,16 +536,20 @@ func (s *Session) superviseStreams(ctx context.Context) error {
 			// temporarily unavailable after Status proves the daemon is alive.
 			// Reopen streams first, retain the last observed snapshot, and let
 			// this or the next periodic poll refresh it when mihomo is ready.
-			_ = s.poll(streamCtx, status)
+			s.publishStatus(streamCtx, status)
 		case <-ticker.C:
-			status, err := s.client.Status(streamCtx)
+			status, err := s.readStatus(streamCtx)
 			if err != nil {
 				return err
+			}
+			if s.daemonIdentityKnown && (status.PID != s.daemonPID || !status.StartedAt.Equal(s.daemonStartedAt)) {
+				// Rejoin old stream producers before opening streams for the new owner.
+				return errControlStreamEnded
 			}
 			// Status is the daemon transport health boundary. A snapshot error
 			// after it succeeds may only mean the restarted controller is not
 			// ready yet and must not mark the daemon stale.
-			_ = s.pollStatus(streamCtx, status)
+			s.publishStatus(streamCtx, status)
 		}
 	}
 }
@@ -518,7 +577,7 @@ func (s *Session) reportStreamFailure(ctx context.Context, err error) error {
 	return err
 }
 
-func (s *Session) runStreams(parent context.Context, healthy chan<- struct{}) error {
+func (s *Session) runStreams(parent context.Context, healthy chan<- struct{}, owner protocol.Status) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	errCh := make(chan error, 1)
@@ -533,6 +592,7 @@ func (s *Session) runStreams(parent context.Context, healthy chan<- struct{}) er
 				if decodeErr != nil {
 					return decodeErr
 				}
+				event.Status = owner
 				switch event.Kind {
 				case EventTraffic:
 					if !putLatest(ctx, s.traffic, event) {

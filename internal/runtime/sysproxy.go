@@ -11,22 +11,14 @@ import (
 	"github.com/mihari-proxy/mihari/internal/config"
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
 	"github.com/mihari-proxy/mihari/internal/diagnostics"
+	"github.com/mihari-proxy/mihari/internal/platform"
 	"github.com/mihari-proxy/mihari/internal/state"
 	"github.com/mihari-proxy/mihari/internal/sysproxy"
 )
 
 // SystemProxyStatus returns desired intent plus live OS observation.
 func (m *Manager) SystemProxyStatus(ctx context.Context) (protocol.SystemProxyStatus, error) {
-	if err := m.lockMaintenance(ctx); err != nil {
-		return protocol.SystemProxyStatus{}, err
-	}
-	defer m.unlock()
-	if m.sysProxy == nil {
-		return protocol.SystemProxyStatus{}, protocol.APIError{
-			Code: protocol.CodeInvalidState, Message: "system proxy backend is unavailable",
-		}
-	}
-	return m.systemProxyStatusLocked(ctx)
+	return m.displaySystemProxyStatus(ctx)
 }
 
 // EnableSystemProxy turns on the OS system proxy for the mixed endpoint.
@@ -91,8 +83,16 @@ func (m *Manager) mutateSystemProxy(ctx context.Context, op Operation, enable, f
 			Details: map[string]any{"current_server": observed.Server, "target_server": target},
 		}
 	}
+	writeProxy := enable || sysproxy.IsOwned(observed, target)
+	var writeCheckErr error
+	if checker, ok := m.sysProxy.(interface{ CheckWritable(context.Context) error }); ok && writeProxy {
+		writeCheckErr = checker.CheckWritable(ctx)
+	}
 	if err := ctx.Err(); err != nil {
 		return protocol.SystemProxyStatus{}, err
+	}
+	if writeCheckErr != nil {
+		return protocol.SystemProxyStatus{}, diagnostics.Wrap(protocol.APIError{Code: protocol.CodeUpstreamFailure, Message: "check system proxy write availability"}, writeCheckErr)
 	}
 
 	candidate, err := m.updateSettings(ctx, func(next *config.Settings) error {
@@ -111,16 +111,16 @@ func (m *Manager) mutateSystemProxy(ctx context.Context, op Operation, enable, f
 		if err := m.sysProxy.Enable(host, port); err != nil {
 			applyErr = diagnostics.Wrap(protocol.APIError{Code: protocol.CodeUpstreamFailure, Message: "enable system proxy"}, err)
 		}
-	} else if sysproxy.IsOwned(observed, target) {
+	} else if writeProxy {
 		if err := m.sysProxy.Disable(); err != nil {
 			applyErr = diagnostics.Wrap(protocol.APIError{Code: protocol.CodeUpstreamFailure, Message: "disable system proxy"}, err)
 		}
 	}
 	if applyErr != nil {
-		return protocol.SystemProxyStatus{}, m.compensateSystemProxy(ctx, op, candidate, observed, applyErr, true)
+		return protocol.SystemProxyStatus{}, m.compensateSystemProxy(ctx, op, candidate, observed, applyErr, writeProxy)
 	}
 	if err := ctx.Err(); err != nil {
-		return protocol.SystemProxyStatus{}, m.compensateSystemProxy(ctx, op, candidate, observed, err, true)
+		return protocol.SystemProxyStatus{}, m.compensateSystemProxy(ctx, op, candidate, observed, err, writeProxy)
 	}
 	confirmed, err := m.sysProxy.Get()
 	if err != nil {
@@ -131,7 +131,7 @@ func (m *Manager) mutateSystemProxy(ctx context.Context, op Operation, enable, f
 		applyErr = protocol.APIError{Code: protocol.CodeUpstreamFailure, Message: "disable system proxy"}
 	}
 	if applyErr != nil {
-		return protocol.SystemProxyStatus{}, m.compensateSystemProxy(ctx, op, candidate, observed, applyErr, true)
+		return protocol.SystemProxyStatus{}, m.compensateSystemProxy(ctx, op, candidate, observed, applyErr, writeProxy)
 	}
 
 	_, err = m.updateStateLocked(context.WithoutCancel(ctx), state.CommandMeta{
@@ -248,24 +248,6 @@ func (m *Manager) systemProxySettings() (desired bool, mixed string) {
 	return settings.SystemProxyDesired, settings.MixedAddr
 }
 
-func (m *Manager) systemProxyStatusLocked(ctx context.Context) (protocol.SystemProxyStatus, error) {
-	if err := ctx.Err(); err != nil {
-		return protocol.SystemProxyStatus{}, err
-	}
-	desired, mixed := m.systemProxySettings()
-	target, _, _, err := resolveSystemProxyTarget(mixed)
-	if err != nil {
-		return protocol.SystemProxyStatus{}, err
-	}
-	observed, err := m.sysProxy.Get()
-	if err != nil {
-		return protocol.SystemProxyStatus{}, diagnostics.Wrap(protocol.APIError{
-			Code: protocol.CodeUpstreamFailure, Message: "read system proxy state",
-		}, err)
-	}
-	return m.buildSystemProxyStatus(desired, target, observed, ""), nil
-}
-
 func (m *Manager) buildSystemProxyStatus(desired bool, target string, observed sysproxy.State, lastError string) protocol.SystemProxyStatus {
 	return protocol.SystemProxyStatus{
 		Schema:   "mihari/v1",
@@ -283,7 +265,7 @@ func (m *Manager) buildSystemProxyStatus(desired bool, target string, observed s
 }
 
 func resolveSystemProxyTarget(mixedAddr string) (target, host string, port int, err error) {
-	addrPort, parseErr := netip.ParseAddrPort(mixedAddr)
+	addrPort, parseErr := netip.ParseAddrPort(platform.TCPDialAddress(mixedAddr))
 	if parseErr != nil {
 		return "", "", 0, diagnostics.Wrap(protocol.APIError{
 			Code:    protocol.CodeInvalidArgument,

@@ -23,6 +23,8 @@ Mihari 是面向 Windows 和 Linux 的跨平台 [mihomo](https://github.com/Meta
 
 Overview 的 Core 卡片会缩短流量趋势图，为速度值及其单位保留同一行的显示空间。
 
+Subscriptions 页面为可见列中的固定状态和更新时间标签保留完整宽度，包括 `Retry pending`；窗口变窄时优先隐藏低优先级列。
+
 ## 这是什么?
 
 **TLDR**:Mihari 是 mihomo 的终端管理器——和 Clash Party、Sparkle 等 mihomo GUI 是同类工具,但它运行在终端里,并由一个守护进程在后台托管,CLI、TUI 和浏览器面板共享同一个控制面。
@@ -32,9 +34,15 @@ Overview 的 Core 卡片会缩短流量趋势图，为速度值及其单位保�
 - **订阅管理**:添加、刷新、切换订阅配置,支持离线切换、独立刷新间隔与按订阅的拉取代理
 - **核心管理**:安装、更新、重装和重启 mihomo 核心。在线更新使用官方 stable/alpha 最新版，本地已有核心不要求官方来源凭据；更新 Mihari 保留核心与通道。核心更新中断后阻止不确定启动，可通过 **System → Reinstall core** 或 `mihari core reinstall` 按原通道重装最新版，保留订阅和配置。
 - **服务监控**:以 OS 服务方式在后台运行,崩溃自动重启
-- **系统代理 / TUN**:开启系统代理或 TUN;若其他产品已占用系统代理或存在其他 TUN/mihomo 实例,需确认或传入 `--force`
+- **系统代理 / TUN**:开启系统代理或 TUN;若其他产品已占用系统代理或存在其他 TUN/mihomo 实例,需确认或传入 `--force`。在 Linux 上，写入 GNOME 代理设置需要用户会话总线。若系统代理已关闭，即使没有会话总线，也可通过关闭操作清除已保存的启用意图。
 - **Web 面板**:一键安装并打开 zashboard / MetaCubeXD 面板
 - **连接与规则**:实时查看连接、代理组与规则,本地 GeoIP 解析
+
+本地核心的可用性与版本采用 daemon 最近确认的观测结果；普通状态刷新不执行核心，也不扫描其二进制。安装、更新等操作会更新观测；外部文件修改可能到下一次相关操作或 daemon 重启才反映出来。实际执行仍保留文件校验。初始版本探测失败时，管理入口仍可用，可主动重试安装核心。
+
+F4 新增全局 **Performance** 分类。**Controller owner detection** 默认关闭，仅影响展示查询，操作前检查仍实时执行。**Observation reuse (seconds)** 默认 3，可调 0–5；0 不复用已完成结果。System 主动刷新请求实时观测，也可等待正在进行的有效探测。一次 Save 保存全部 F4 修改；失败时保留旧值及页面草稿。非默认 Performance 字段需要新版支持，降级到不认识这些字段的版本前请恢复默认。
+
+TUI 按选中页面和全局状态栏的数据需求刷新，无消费者的页面快照停止轮询。首轮使用琥珀色的 Loading/Fetching 动画区分尚未加载与真实空数据，返回页面时保留旧内容并标示刷新中。普通快照独立刷新、总超时 5 秒；状态/Core 与当前页面快照每秒刷新，非 Overview/Subscriptions 页的订阅和未打开 F4 时的偏好每 5 秒刷新。流式数据及诊断历史保持原有节奏。
 
 ## 快速开始
 
@@ -111,7 +119,7 @@ Setup 按每一步明确提交的目标执行，正常后台初始化不会使�
 
 端口修改经确认后立即由 daemon 保存，已保存资源不会因中断丢失。重新进入时检查必需的端口与核心，继续未完成的设置；可选订阅、GeoIP 缺失不会强制进入向导。Core 分别展示本地可用性、版本、通道和运行状态，GeoIP 分别展示 Country/ASN 可用性及更新时间。已有订阅时保留概览步骤，展示数量、各项状态及当前使用项，按 Enter 继续且不修改已有订阅；继续添加或管理请进入 Subscriptions 页面。新订阅先获取并校验，首次导入失败且回滚成功时不留下条目。
 
-操作中按 Esc 会先确认取消，再核对 daemon 执行是否收尾及实际保存结果。“结果待确认”不代表没有保存，此时可重新检查或退出，不盲目重复提交。Ctrl+Q 确认退出。已确认的启动端口冲突会通过认证本地 IPC 开放受限端口恢复，其他业务变更仍不可用。改端口后需重启 daemon，再重新检查或等待重连；当前服务接口不能验证服务是否属于所连接的实例，因此向导不会自动重启可能不相干的服务。
+操作中按 Esc 会先确认取消，再核对 daemon 执行是否收尾及实际保存结果。“结果待确认”不代表没有保存，此时可重新检查或退出，不盲目重复提交。Ctrl+Q 确认退出。已确认的启动端口冲突会通过认证本地 IPC 开放受限端口恢复，其他业务变更仍不可用。保存端口后，管理员/root TUI 会验证服务归属，自动重启已安装服务，随后重连并确认配置已应用；重启前与重连后的 daemon 均须与 CLI 的 Mihari 版本一致。自动应用失败时保留已保存配置，可按 `r` 重试，或按提示手动重启。
 
 **添加订阅并启用系统代理**
 
@@ -124,12 +132,14 @@ mihari sysproxy enable
 
 ## 特性
 
+TUI 左侧导航栏支持 ↑/↓ 循环选择栏目：第一项按 ↑ 跳到最后一项，最后一项按 ↓ 回到第一项。有操作区的页面可按 Enter 进入；Overview 保持导航栏焦点。关闭页面弹窗后，在操作区按 Esc 返回导航栏。
+
 - **一个守护进程,三种界面**:CLI、TUI 和浏览器面板经本地命名管道 / Unix 域套接字连接同一守护进程控制面,控制 API 从不绑定 TCP 端口。
 - **OS 服务托管**:可安装为 Windows 服务 / systemd 单元 / launchd 代理,带崩溃退避重启。
 - **订阅配置**:每个订阅独立缓存、离线切换、按配置独立的刷新间隔、按订阅的拉取代理(`direct` / `proxy` / `auto`;`auto` 在可回退的代理网络错误后尝试直连),以及经过校验的原子化配置生成与回滚。
 - **Web 面板**:一键安装 / 更新 / 激活 / 回滚 zashboard 与 MetaCubeXD,置于带独立访问凭据的回环 Web 网关之后。
 - **系统代理与 TUN**:跨平台的系统代理控制与托管 TUN,均由守护进程持有并持久化。若其他产品已持有系统代理(`system_proxy_conflict`),或检测到其他 TUN / mihomo 实例(`tun_conflict`),enable 会失败,除非传入 `--force`(TUI 会要求确认)。
-- **端口配置**:System 页面可修改 Mixed / Controller / Web 端口;占用显示 `Owned` 或 `Occupied by name (pid)`。启动期间尚未收到核心身份时，已检测到监听进程的端口显示中性的 `Checking owner…`。在 Linux 上，未提权的 TUI 无法确认占用者时显示 `Needs admin`。重启后，归属判断随守护进程/核心 PID 更新，无需重新进入页面。应用后通常需要重启守护进程。
+- **端口配置**:System 页面可管理实例代理用户及免认证规则，并修改 Mixed / Controller / Web 端口;占用显示 `Owned` 或 `Occupied by name (pid)`。启动期间尚未收到核心身份时，已检测到监听进程的端口显示中性的 `Checking owner…`。在 Linux 上，未提权的 TUI 无法确认占用者时显示 `Needs admin`。重启后，归属判断随守护进程/核心 PID 更新，无需重新进入页面。保存时仅提交实际改动的端口，刷新无关状态导致的旧版本；提交期间仅对已确认的版本冲突最多追加两次重试，网络错误等写入结果不明的失败不重试。正在编辑的端口被其他客户端修改时，需重新打开编辑器；其他端口的修改会保留。以管理员/root 权限保存后，TUI 会核对当前连接的 daemon 是否属于已安装服务，自动重启该服务，并验证新 daemon 及端口已应用；此前已就绪的核心也须恢复运行。无法自动应用时保留已保存配置，并明确提示如何重启服务或前台 daemon；Setup 中按 `r` 可重试自动应用，Enter 重新检查。重新打开 TUI 也会继续处理待应用的服务配置。 daemon 会在启动核心前将已保存的 Mixed / Controller 地址同步到现有运行配置；存在本地核心时，候选配置须先通过核心校验再原子替换，校验失败保留原文件。
 - **TUI 内更新 Mihari**：导航栏选中 System、按 Enter 进入之前检查 GitHub Releases，显示 `当前版本 -> 最新版本 available` 或 `当前版本 · Up to date`；以管理员/root 权限启动时可替换二进制、同步并重启已安装的系统服务副本、验证 daemon 版本，并自动进入更新后的 TUI。更新确认会将安全的非标准已安装构建标识显示为 `Unknown[标识]`，兼容性仍为未知；长内容可用 ↑/↓ 或 PgUp/PgDn 滚动，默认选择 Cancel。
 - **内核通道**:System 页面可在 mihomo 的 `stable` / `alpha` 通道之间切换。核心安装、更新、重装、切换通道或重启期间，mihomo core 信息行和操作行都会显示盲文运行动画与进度状态。动画标记添加在原有信息之前，操作成功或失败后消失；窄窗口优先显示动画，其余信息按可用宽度裁剪。
 - **自动版本检查**：导航栏选中 System、按 Enter 进入之前，每次都会检查 Mihari 和 core 当前通道。按 Enter 进入页面不会再次发起这两项检查，也不会取消已经在进行的检查。进入 Web GUI 时逐项检查所有支持的面板，包括尚未安装的面板。Core 与 Mihari 检查会显示带动画的 `Checking`，随后显示 `当前版本 -> 最新版本 available`、`Up to date` 或 `Check failed`；这些 System 检查不会阻断其他 System 操作。Web GUI 面板检查进行时，Latest 使用同一个 badge。面板的成功结果在本次 TUI 会话内缓存 5 分钟。Mihari 或 core 检查失败时，下次用导航栏再次选中 System 会重试。core 安装/通道切换，以及面板安装/更新/回滚/重装/卸载成功后，立即刷新对应版本检查。检查只获取元数据，安装仍需确认。
@@ -168,7 +178,11 @@ TUI 订阅表格的 Name 和 Traffic 列按内容分配宽度，分别最多占 
 
 **System → Network** 在 daemon 启动时应用保存的系统代理或 TUN 状态期间显示橙色 **Applying…** 动画 badge，开启与关闭目标均适用。该次启动应用完成、失败或取消后停止动画。页面导航和手动操作保持可用；此标记不代表自动修复状态漂移。
 
+**System → Network → Allow LAN** 控制 Mixed 代理监听的局域网访问，默认关闭。先开启，再将 Mixed 改为 `0.0.0.0:9190` 或其他非本地地址；两者均通过 daemon 保存，并沿用端点变更的重启流程。关闭前须先将 Mixed 改回本地回环地址。开关保留现有代理认证策略，不会自动添加账号。本机系统代理和订阅下载在监听地址为通配地址时使用回环地址连接。CLI/TUI 与 daemon 须同步升级；降级前关闭 Allow LAN，以移除可选的 `allow-lan` 配置字段。旧版本已保存的“非本地 Mixed、LAN 关闭”组合需在升级前改回本地地址，或在 daemon 停止时明确配置 `allow-lan: true`。
+
 mihomo HTTP 失败的原始报错与上游状态会写入诊断日志，范围包括 gateway 和 WebSocket 握手。日志、导出及本地 CLI/TUI 错误汇报均不脱敏，保留错误自带的凭据、URL、路径与配置片段。CLI 分段展示概要、错误分类和原始详情，JSON 增加可选诊断和 warnings，业务退出码保持不变。TUI 所有页面均可按 F2 打开统一诊断历史，滚动查看详情并复制原文。终端控制字符仅在显示时转义。
+
+固定 GitHub 资源（Mihari、mihomo、内置面板及 GeoIP）确认限流时，错误说明统一为 `GitHub rate limit exceeded. Please try again later.`。失败 Badge 保持简短；F2 保留原始操作、HTTP 状态、URL、响应正文与原因链。不处理重试时间头，不改变现有重试行为；自定义订阅地址及安装脚本不在此处理范围。
 
 F2 每次发生保留独立记录，以级别颜色和选中高亮帮助浏览。宽终端左右显示列表和详情，窄终端上下排列。Tab 切换窗格，方向键、PgUp/PgDn、Home/End 导航，c 复制原始详情，Esc 返回；新记录不会抢走当前选择。Web gateway 允许来自 mihomo 的单条消息最大 1 MiB，与 mihomo 流客户端一致；浏览器发送方向仍限制为 32 KiB。
 
@@ -201,11 +215,13 @@ F2 的剪贴板写入在后台执行，保持弹窗可操作。OSC 52 仅表示�
 
 连接详情采用单个居中页面，以 **Application → Routing → Outbound → Destination** 纵向展示处理链路，字段归入对应阶段。Routing 合并显示入站名称／类型／协议和 **Rule Matched**，并从外层代理组到出站逐级展开上报的选择链；Outbound 展示 **Remote** 及其 GeoIP，Destination 保留自己的目标地址及 GeoIP，选择树不代表完整网络中转拓扑。上传速率与累计量为绿色，下载为蓝色；拒绝出站以断线连接灰色的请求目标节点。长字段自动换行，深层选择树保留层级序号，面板最大 88 个终端字符列。↑/↓ 滚动，Enter/Esc 返回选中行。**Paused** 表示观测数据已冻结；已关闭连接显示最后观测速率与累计流量，**Closed observed** 是 TUI 发现连接消失的时间，不是内核报告的精确关闭时间。
 
-**Web GUI** 面板卡片宽屏并排、窄屏纵排。Tab/Shift+Tab 或 ←/→ 选择 Open/Install 或 Manage，Enter 执行，↑/↓ 切换面板。顶部以三行对齐展示 Gateway、Default panel 和 Browser sessions。安装、重装或更新期间，橘色 Installing／Reinstalling／Updating 动画 badge 显示在 Manage 后（首次安装在 Install 后）；窄卡片中 badge 整体换到按钮下方，操作结束后清除。Update available 保留在 Latest 版本后，更新成功后刷新版本状态；原有面板快捷键保留。Manage 包含更新、设为默认、重装、回滚及卸载，不可用项标明原因。黄色 **Ctrl+Shift+R** 刷新提示始终保留在卡片上方，网关保护说明移至 `?` 帮助。**System** 的 Network 分区移至 Ports Config 之后。
+**Web GUI** 面板卡片宽屏并排、窄屏纵排。Tab/Shift+Tab 或 ←/→ 选择 Open/Install 或 Manage，Enter 执行，↑/↓ 切换面板。顶部以三行对齐展示 Gateway、Default panel 和 Browser sessions。安装、重装或更新期间，橘色 Installing／Reinstalling／Updating 动画 badge 显示在 Manage 后（首次安装在 Install 后）；窄卡片中 badge 整体换到按钮下方，操作结束后清除。Update available 保留在 Latest 版本后，更新成功后刷新版本状态；原有面板快捷键保留。Manage 包含更新、设为默认、重装、回滚及卸载，不可用项标明原因。黄色 **Ctrl+Shift+R** 刷新提示始终保留在卡片上方，网关保护说明移至 `?` 帮助。**System** 的 Network 分区移至 Ports & Authentication 之后。
 
 TUI **Proxies** 页顶部的 **Basic** 卡片包含 **Mode**、**GLOBAL** 和 **Page Settings**。**Mode** 按 Enter 打开 Rule / Global / Direct 选择弹窗，↑/↓ 选择、Enter 应用、Esc 取消；**GLOBAL** 入口展开 mihomo 返回的候选组，并自动滚动到整个 section 完整可见；超过一屏时从列表视口顶部展示，继续用方向键浏览候选。Mihari 全局保存模式、按订阅保存 GLOBAL 出口，支持面板发起的相同操作。默认使用 Rule，切换模式和出口保留已有连接。保存的出口消失时，有 DIRECT 候选则保存 DIRECT，否则保存 Rule；内核停止时保存的模式显示为 pending，待启动应用。
 
 Basic 标签为白色、值为绿色。仅焦点行在值后紧跟显示 `· Press Enter to Change` 或 `· Press Enter to Select`；窄屏优先保留值，空间不足时隐藏操作提示。状态说明不随失焦隐藏。
+
+代理组卡片显示当前最终选中节点的延迟，嵌套组沿当前选择逐层解析；关闭 **Extra latency display** 不会隐藏卡片延迟。Basic GLOBAL 和组标题在未选择节点时显示 **No node**，已选择但尚未测速时显示 **—**。测速中显示动画，失败时显示 **Failed** 或 **Timeout**，目标被拒绝时显示 **Invalid**。
 
 已选代理卡片使用蓝色 **●** 标记，颜色与日志 **INFO** 一致。候选节点的长名称在卡片内自动换行，不再截断；同一排卡片统一采用该排最高卡片的高度，各排独立计算。Proxies 每个组（含 GLOBAL）的当前选择右侧都有 **→ Jump to Selected**（窄窗口缩短为 **→ Selected**）。在组标题上按 → 聚焦按钮，再按 Enter 自动展开并定位到当前选中的卡片；← 返回组标题。定位只移动键盘焦点，后续刷新改变选中项时不自动跟随。保留的 **Last selected** 数据仍可定位；选中项为空或不在候选列表中时按钮置灰。
 
@@ -303,3 +319,40 @@ Mihari 是一个独立项目,与 mihomo 项目或 MetaCubeX 无关联,也不受�
 ## Star History
 
 [![Star History Chart](https://api.star-history.com/chart?repos=mihari-proxy/mihari&type=date&legend=bottom-right)](https://www.star-history.com/?repos=mihari-proxy%2Fmihari&type=date&legend=bottom-right)
+
+## 配置覆写
+
+进入 **System → Configuration Overrides**，选择 Authentication、DNS 或 YAML 片段。Authentication 与 **Ports & Authentication** 共用同一个编辑器。订阅缺少 DNS 时，可将 `enable` 设为开启，填写 `nameserver`，查看右侧 DNS 配置后保存。其余六项为 `ipv6`、`enhanced-mode`、`default-nameserver`、`proxy-server-nameserver`、`respect-rules`、`fallback`。每项均可沿用已有配置；列表还可替换、追加、按值移除或删除整个字段。
+
+宽屏并排显示列表和只读预览，窄屏按 **Tab** 切换。DNS 表单逐项显示字段用途、YAML 键和覆写模式，选中字段即可在预览顶部查看对应值。在最后一项继续按 **↓** 可选择取消或保存。在 DNS 字段上按 **m** 查看可选操作，在解析器列表上按 **Enter** 逐行编辑。片段列表可用方向键选中 **Add fragment** 或 **Import file**，再按 **Enter**。编辑 YAML 原文或解析器列表时，输入区占满右侧宽度。**Ctrl+P** 查看草稿预览，再按一次回到原光标位置。**Tab** 接受本次输入并返回草稿，**Esc** 取消本次输入，**Ctrl+S** 保存当前类别。
+
+启用的 YAML 片段按列表顺序作用于当前订阅，再应用显式填写的表单和 Mihari 托管设置。新增或从文件导入片段后可编辑原文，保存时统一应用整份列表。普通映射递归合并，列表和标量整体替换。下面的片段保留其他 DNS 字段，替换域名策略表，再依书写顺序调整解析器列表。
+
+```yaml
+dns:
+  nameserver-policy!:
+    "+.corp.example": 10.0.0.53
+  nameserver-: [8.8.8.8]
+  +nameserver: [1.1.1.1]
+  nameserver+: [9.9.9.9]
+```
+
+`key-: [A]` 移除所有完全匹配的 A，`key!: []` 清空列表并保留键，`key-: null` 删除整个键。递归合并时可写 `"<+.corp.example>"` 表示完整域名键，整块替换的值直接使用原生 YAML。mixed 监听设置、controller 与 secret、路由模式、日志级别及外部 UI 设置由 Mihari 管理，片段写入这些字段时会提示具体键名。
+
+**Ctrl+O** 切换相关字段和完整候选预览，**Ctrl+R** 切换认证密码显隐。保存失败保留上一份有效配置。刷新或切换订阅、重启后都会重新应用已保存的实例覆写。降级到不支持 `config-overrides` 的版本前，清空 DNS 表单并删除全部片段，包括停用的片段。
+
+## 代理认证与业务数据重置
+
+Proxy Authentication 使用带边框的弹窗：左侧调整参数，右侧只读预览生成配置中的 `authentication` 和 `skip-auth-prefixes`。模式说明为英文浅灰色。输入时实时更新，当前参数影响的行高亮，`+`/`−` 标记相对已保存设置的变化。密码默认遮罩，Ctrl+R 主动显示；Tab 切换两侧焦点，方向键和 PgUp/PgDn 滚动预览，窄窗口上下排列。预览不保存、不重载配置；直接编辑配置请在 Subscriptions 使用本地 YAML 文件。预览需要 daemon 提供 `proxy-auth-preview-v1` 能力。
+
+Authentication mode 和 Bypass mode 默认只显示当前值，Enter 展开全部模式及独立说明，Enter 确认，Esc 收起且不更改草稿。弹窗按内容确定高度，空间不足时滚动。用户来源明确区分当前订阅名称（名称不可用时明确显示 ID）、Mihari 为订阅用户设置的密码覆盖、Mihari 新增用户；移除密码覆盖会恢复该用户从订阅或片段继承的密码。Local bypass 表示允许回环地址客户端免认证连接，标题下第一行解释含义，第二行列出 `127.0.0.0/8` 和 `::1/128`。不生效时仍展示 Local bypass 和额外 CIDR，并说明原因；认证未关闭且选择 Custom 后才能编辑。
+
+新增用户、编辑密码或编辑绕过 CIDR 时，Esc 仅取消当前编辑并返回认证参数。返回参数页后，有未保存改动时再按 Esc 才弹出 Save / Discard / Keep editing，默认继续编辑；保存失败会保留草稿。Cancel 和 Save 位于 Reset authentication 下方，Esc / Ctrl+S 使用独立浅灰提示；保存期间 Ctrl+S 提示替换为动态 Saving badge。错误 badge 位于标题右侧，详情在标题下换行显示，完整诊断仍可通过 F2 查看。字符输入保持本地即时更新，预览合并 300ms 内的连续输入；daemon 按已提交订阅 generation 复用仅含认证字段的快照，TUI 复用弹窗背景和未变化的 YAML 渲染结果。弹窗打开期间，暗化的 System 背景保持为打开时的快照；调整窗口大小时按当前状态重建，返回 System 后也显示当前状态。
+
+入口为 **System → Ports & Authentication → Proxy Authentication**，CLI 为 `mihari proxy-auth`。认证支持沿用订阅和启用片段的结果（follow）、启用（enabled）和关闭（disabled）。启用时按用户名精确匹配合并订阅和实例用户：新增用户追加，同名覆盖密码；移除覆盖恢复继承的密码。排除订阅用户留待 #357。
+
+免认证支持沿用订阅和启用片段的结果（follow）、自定义（custom）和全部要求认证（required）。自定义提供本机回环免认证开关及额外 CIDR；额外 CIDR 不允许与 IPv4/IPv6 回环范围重叠。这不会改变监听地址或开放局域网访问。关闭认证仍保留已编辑凭据。保存后热重载，不重启 mihomo，也不主动断开已有连接。未获免认证的客户端需要提供代理用户名密码，使用系统代理的应用同样如此。
+
+密码默认遮罩，仅通过认证本地 IPC 的显式操作查看。CLI 支持隐藏终端输入或 `--password-stdin`，不提供密码命令行参数。非默认 `proxy-auth` 设置需要支持此功能的版本；降级前执行 `mihari proxy-auth reset --yes` 移除该设置块，并先完成未结束的业务数据重置与 Setup。
+
+**Reset Proxy Authentication** 只清除实例代理凭据及免认证覆盖，恢复沿用已有的认证设置，包括已启用片段提供的认证。**System → Maintenance → Reset Mihari Data** 清除业务设置、订阅及缓存、生成配置、节点选择缓存和该实例的偏好存储，保留程序、系统服务、已下载内核/面板/GeoIP、日志与导出、本地控制凭据及未知文件。全量重置先预览精确文件，再确认两次；更新 Controller/Web 凭据，停止代理和 Web gateway，并返回 Setup。需要重启 daemon 以绑定新的端口和凭据；完成 Setup 前不自动启动内核。中断清理由持久标记保护，在启动打开业务存储前继续完成。启动降级时只开放受限本地重置操作，不启动未校验的内核。

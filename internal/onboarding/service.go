@@ -32,6 +32,7 @@ type Options struct {
 }
 
 type Status struct {
+	AllowLAN        bool
 	Complete        bool
 	MixedAddr       string
 	ControllerAddr  string
@@ -46,6 +47,7 @@ type Snapshot struct {
 }
 
 type Update struct {
+	AllowLAN       *bool
 	Complete       *bool
 	MixedAddr      *string
 	ControllerAddr *string
@@ -170,4 +172,11 @@ func dataError(message string, causes ...error) error {
 		return diagnostics.Wrap(public, cause)
 	}
 	return public
+}
+
+// ResetAfterDataClear publishes incomplete onboarding after the reset owner committed its reset file.
+func (s *Service) ResetAfterDataClear() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state = State{Complete: false}
 }
