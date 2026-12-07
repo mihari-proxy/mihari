@@ -94,3 +94,35 @@ func TestSmallestTerminalFitsIPv4SourceAndTotals(t *testing.T) {
 		t.Fatal(v)
 	}
 }
+
+func TestRanking_ConnsPositionBelowListUsesAbsoluteRank(t *testing.T) {
+	m := New(nil, nil)
+	m.SetSize(72, 22)
+	m.report.Count = 90
+	m.offset, m.row, m.focus = 20, 2, focusRows
+	for i := range 4 {
+		m.report.Rows = append(m.report.Rows, protocol.TrafficRow{Label: fmt.Sprintf("app-%d", i)})
+	}
+	for _, tc := range []struct {
+		focus int
+		want  string
+	}{{focusRows, "23/90"}, {focusHeader, "—/90"}} {
+		m.focus = tc.focus
+		lines := strings.Split(ansi.Strip(m.ranking(7)), "\n")
+		if len(lines) != 7 || !strings.Contains(lines[0], "Programs · 90") || !strings.HasPrefix(lines[5], "╰") ||
+			lines[6] != ui.PadCell(tc.want, m.width-2, ui.AlignRight) {
+			t.Fatalf("unexpected list position and borders:\n%s", strings.Join(lines, "\n"))
+		}
+	}
+	m.focus = focusRows
+	for height := 1; height <= 6; height++ {
+		got := ansi.Strip(m.ranking(height))
+		if !strings.Contains(got, "› app-2") || strings.Count(got, "\n")+1 > height {
+			t.Fatalf("height %d hides selected row:\n%s", height, got)
+		}
+	}
+	m.report = protocol.TrafficReport{}
+	if v := ansi.Strip(m.ranking(12)); !strings.HasSuffix(v, "0/0") || strings.Count(v, "\n") != 11 {
+		t.Fatalf("empty list:\n%s", v)
+	}
+}

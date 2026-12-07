@@ -15,7 +15,7 @@ func TestControlsFitLongestOptionsInNavigationOrder(t *testing.T) {
 	m.includeLAN, m.saving, m.ascending = true, true, true
 	got := ansi.Strip(m.View())
 	end := 0
-	for _, label := range []string{"[Range: Last month]", "[x] Include LAN", "[Outbound: Direct]", "[Group: Configured egress]", "[Sort: Download ▲]"} {
+	for _, label := range []string{"[Range: Last month]", "[x] Include LAN", "[Via: Direct]", "[By: Configured egress]", "[Sort: Download ▲]"} {
 		i := strings.Index(got[end:], label)
 		if i < 0 {
 			t.Fatalf("missing or misplaced %q in\n%s", label, got)
@@ -44,17 +44,31 @@ func TestDateFormMarksEditingFieldAndKeepsBothValues(t *testing.T) {
 	}
 }
 
-func TestFilterStripUsesFullWidthAndWrapsWholeControls(t *testing.T) {
+func TestControlsMatchConnectionsStripAndWrapInsideFrame(t *testing.T) {
 	m := New(nil, nil)
-	first := "Filters [Range: Today] [ ] Include LAN"
-	m.SetSize(ui.VisibleWidth(first)+2, 24)
-	lines := m.controls()
-	if got := ansi.Strip(lines[0]); got != first {
-		t.Fatalf("first line = %q, want %q", got, first)
-	}
-	for _, line := range lines[1:] {
-		if !strings.HasPrefix(ansi.Strip(line), "  [") || ui.VisibleWidth(line) > m.width {
-			t.Fatalf("bad continuation %q", line)
+	m.SetContentFocused(true)
+	m.focus = focusSort
+	choices := []string{"[Range: Today]", "[ ] Include LAN", "[Via: Proxy]", "[By: Program]", "[Sort: Total ▼]"}
+	for _, tc := range []struct {
+		width int
+		split int
+	}{
+		{84, 5},
+		{58, 3},
+	} {
+		m.SetSize(tc.width, 24)
+		want := []string{ui.RenderControlStrip(m.theme, choices[:tc.split], focusSort, true, "  ")}
+		if tc.split < len(choices) {
+			want = append(want, ui.RenderControlStrip(m.theme, choices[tc.split:], focusSort-tc.split, true, "  "))
+		}
+		lines := m.controls()
+		if len(lines) != len(want) {
+			t.Fatalf("width %d: got %d lines, want %d", tc.width, len(lines), len(want))
+		}
+		for i, line := range lines {
+			if line != want[i] || ui.VisibleWidth(line) > m.width-4 {
+				t.Fatalf("width %d line %d:\ngot  %q\nwant %q", tc.width, i, line, want[i])
+			}
 		}
 	}
 }

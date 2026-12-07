@@ -94,9 +94,10 @@ func New(c Client, factory func() (context.Context, context.CancelFunc)) *Model 
 }
 func (m *Model) ID() ui.PageID { return ui.PageTraffic }
 func (m *Model) pageLimit() int {
-	// Two usage borders and four table lines (borders, header and rule).
-	const chrome = 6
-	return max(1, min(100, m.height-len(m.filterLines())-len(m.usageLines(m.displayedQuery()))-chrome))
+	_, usage := m.summary(m.displayedQuery())
+	// Four border lines belong to the usage and controls sections.
+	height := m.height - len(m.filterLines()) - len(usage) - 4
+	return min(100, rankingCapacity(height))
 }
 
 func (m *Model) SetSize(w, h int) {
@@ -119,7 +120,7 @@ func (m *Model) SetSize(w, h int) {
 	if first >= 0 && first < len(m.report.Rows) {
 		m.report.Rows = m.report.Rows[first:min(len(m.report.Rows), first+limit)]
 	} else if len(m.report.Rows) > 0 {
-		m.report.Rows = nil
+		m.report = protocol.TrafficReport{}
 		m.loaded = false
 	}
 }
@@ -157,6 +158,9 @@ func (m *Model) ResetOwner() {
 	m.includeLAN = false
 	m.saving = false
 	m.loaded = false
+	m.report = protocol.TrafficReport{}
+	m.req = protocol.TrafficQuery{}
+	m.reportedQuery = protocol.TrafficQuery{}
 	m.err = ""
 	m.navigation = navigation{group: "program", sort: "total", filters: map[string]string{}, labels: map[string]string{}}
 	m.stack = nil
@@ -198,7 +202,14 @@ func (m *Model) load(clear bool) tea.Cmd {
 	q := protocol.TrafficQuery{
 		From: from, To: to, Group: m.group, Sort: m.sort, Ascending: m.ascending,
 		Filters: maps.Clone(m.filters), Offset: m.offset, Limit: limit,
-		Points: max(1, min(200, m.width-14)), IncludeLAN: m.includeLAN, Outbound: m.outbound,
+		IncludeLAN: m.includeLAN, Outbound: m.outbound,
+	}
+	// Reserve a lane for the exact period next to the sparkline. Each
+	// rendered cell represents all samples in its time bucket.
+	textWidth := max(1, m.width-4)
+	q.Points = max(1, min(200, textWidth-7))
+	if alongside := q.Points - 3 - ui.VisibleWidth(displayPeriod(q)); alongside >= 12 {
+		q.Points = alongside
 	}
 	ctx, cancel := m.contextFor()
 	m.sizeDirty = false

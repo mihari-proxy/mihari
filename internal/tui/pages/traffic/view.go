@@ -27,26 +27,26 @@ func (m *Model) View() string {
 	if m.editing {
 		return m.rangeForm()
 	}
-	q := m.displayedQuery()
-	filters := m.filterLines()
-	if !m.loaded {
-		message := m.theme.Muted.Render("Waiting for history")
-		switch {
-		case m.err != "":
-			message = m.theme.Danger.Render(plain(m.err))
-		case m.loading:
-			message = m.theme.Muted.Render("Loading history…")
+	controls := m.filterLines()
+	bar := ui.RenderBorderedSection(m.theme, "Filters", strings.Join(controls, "\n"), m.width-2)
+	title := "Usage"
+	var usage []string
+	if m.loaded {
+		title, usage = m.summary(m.reportedQuery)
+	} else {
+		message := "Waiting for history"
+		if m.loading {
+			message = "Loading history…"
 		}
-		return ui.RenderBorderedSection(m.theme, "Usage", message, m.width-2) + "\n" + strings.Join(filters, "\n")
+		status := m.theme.Muted.Render(message)
+		if m.err != "" {
+			status = m.theme.Danger.Render(plain(m.err))
+		}
+		usage = []string{status}
 	}
-	usage := m.usageLines(q)
-	top := ui.RenderBorderedSection(m.theme, "Usage", strings.Join(usage, "\n"), m.width-2)
-	height := m.height - len(usage) - 2 - len(filters)
-	parts := append([]string{top}, filters...)
-	if height > 0 {
-		parts = append(parts, m.ranking(height))
-	}
-	return strings.Join(parts, "\n")
+	top := ui.RenderBorderedSection(m.theme, title, strings.Join(usage, "\n"), m.width-2)
+	height := m.height - len(usage) - len(controls) - 4
+	return strings.Join([]string{top, bar, m.ranking(height)}, "\n")
 }
 
 func (m *Model) displayedQuery() protocol.TrafficQuery {
@@ -76,47 +76,44 @@ func (m *Model) filterLines() []string {
 	return controls
 }
 
-func (m *Model) usageLines(q protocol.TrafficQuery) []string {
+// summary keeps timestamps in the title when space allows. The controls and
+// table use the same rounded sections as the Connections page.
+func (m *Model) summary(q protocol.TrafficQuery) (string, []string) {
 	r := m.report
 	width := max(1, m.width-4)
-	status := ui.StatusDot(m.theme, ui.TonePositive, "Collecting")
+	title := "Usage · " + m.theme.Success.Render("Collecting")
 	if !r.Enabled {
-		status = ui.StatusDot(m.theme, ui.ToneNeutral, "Collection stopped")
+		title = "Usage · " + m.theme.Muted.Render("Collection stopped")
 	}
 	asOf := "No samples yet"
 	if !r.LastSample.IsZero() {
 		asOf = "Data as of " + stamp(r.LastSample)
 	}
-	// Put the measured period and freshness on one line when both fit.
-	timing := status + " · " + m.theme.Muted.Render(asOf)
-	var lines []string
-	if ui.VisibleWidth(timing) > width {
-		lines = append(lines, status)
-		timing = m.theme.Muted.Render(asOf)
+	lines := m.metricLines(width)
+	if ui.VisibleWidth(title+" · "+asOf) <= width {
+		title += m.theme.Muted.Render(" · " + asOf)
+	} else {
+		lines = append(lines, m.theme.Muted.Render(asOf))
 	}
-	if !q.From.IsZero() {
-		period := m.theme.Muted.Render(q.From.Local().Format(minuteLayout) + " — " + q.To.Local().Format(minuteLayout))
-		if ui.VisibleWidth(timing+"   "+period) <= width {
-			timing += "   " + period
-		} else {
-			lines = append(lines, timing)
-			timing = period
-		}
-	}
-	lines = append(lines, timing)
-	lines = append(lines, m.metricLines(width)...)
+	period := displayPeriod(q)
 	if len(r.Trend) > 0 {
-		graph := trend(r.Trend, q)
-		plot, legend, _ := strings.Cut(graph, "\n")
-		line := m.theme.Muted.Render("Trend  ") + plot
-		if legend != "" && ui.VisibleWidth(line+"   "+strings.TrimSpace(legend)) <= width {
-			line += "   " + m.theme.Muted.Render(strings.TrimSpace(legend))
+		plot, legend, _ := strings.Cut(trend(r.Trend, q), "\n")
+		graph := m.theme.Muted.Render("Trend  ") + m.theme.Info.Render(plot)
+		if legend != "" && ui.VisibleWidth(graph+"  "+strings.TrimSpace(legend)) <= width {
+			graph += "  " + m.theme.Muted.Render(strings.TrimSpace(legend))
 			legend = ""
 		}
-		lines = append(lines, line)
+		if period != "" && ui.VisibleWidth(graph+"   "+period) <= width {
+			graph += "   " + m.theme.Muted.Render(period)
+			period = ""
+		}
+		lines = append(lines, graph)
 		if legend != "" {
 			lines = append(lines, m.theme.Muted.Render(legend))
 		}
+	}
+	if period != "" {
+		lines = append(lines, m.theme.Muted.Render(period))
 	}
 	if !r.Earliest.IsZero() && r.Earliest.After(q.From) {
 		lines = append(lines, m.theme.Muted.Render("History available from "+stamp(r.Earliest)))
@@ -142,7 +139,19 @@ func (m *Model) usageLines(q protocol.TrafficQuery) []string {
 	for i, line := range lines {
 		lines[i] = ui.TruncateVisible(line, width)
 	}
-	return lines
+	return title, lines
+}
+
+func displayPeriod(q protocol.TrafficQuery) string {
+	if q.From.IsZero() {
+		return ""
+	}
+	from, to := q.From.Local(), q.To.Local()
+	end := to.Format(minuteLayout)
+	if from.Format(time.DateOnly) == to.Format(time.DateOnly) {
+		end = to.Format("15:04")
+	}
+	return from.Format(minuteLayout) + " — " + end
 }
 
 func (m *Model) metricLines(width int) []string {

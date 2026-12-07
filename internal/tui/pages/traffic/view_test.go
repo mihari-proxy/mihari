@@ -2,13 +2,13 @@ package traffic
 
 import (
 	"fmt"
-	"github.com/charmbracelet/x/ansi"
-	"github.com/mihari-proxy/mihari/internal/tui/ui"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
+	"github.com/mihari-proxy/mihari/internal/tui/ui"
 )
 
 func TestTrendDistinguishesStoppedFromSamplingGaps(t *testing.T) {
@@ -40,7 +40,7 @@ func TestStatsCompactUsageAndFiltersLeadRanking(t *testing.T) {
 		Filtered: protocol.TrafficBytes{Upload: 20 << 20, Download: 200 << 20},
 	}
 	v := ansi.Strip(m.View())
-	if controls, row, usage := strings.Index(v, "Filters"), strings.Index(v, "browser"), strings.Index(v, "Filtered"); usage < 0 || controls < usage || row < controls {
+	if controls, row, usage := strings.Index(v, "╭───Filters"), strings.Index(v, "browser"), strings.Index(v, "Filtered"); usage < 0 || controls < usage || row < controls {
 		t.Fatalf("expected usage, filters, then ranking:\n%s", v)
 	}
 	for _, want := range []string{"200.0 MiB", "300.0 MiB", "Collecting", "No samples yet"} {
@@ -99,7 +99,42 @@ func TestStatsFillsAvailableRowsInWideTerminal(t *testing.T) {
 	}
 	view := ansi.Strip(m.View())
 	lines := strings.Split(view, "\n")
-	if len(lines) != 30 || !strings.Contains(lines[len(lines)-2], "program-") {
+	if len(lines) != 30 || !strings.Contains(lines[len(lines)-3], "program-") {
 		t.Fatalf("ranking leaves unused terminal rows (%d/30):\n%s", len(lines), view)
+	}
+}
+
+func TestStatsThreeFramesKeepFiltersSmallAndListLargest(t *testing.T) {
+	m := New(nil, nil)
+	m.SetSize(104, 30)
+	m.loaded, m.focused = true, true
+	m.focus = focusRows
+	m.report.Count = 1
+	m.report.Rows = []protocol.TrafficRow{{Label: "browser"}}
+	frame := ansi.Strip(m.View())
+	lines := strings.Split(frame, "\n")
+	var tops []int
+	for i, line := range lines {
+		if strings.HasPrefix(line, "╭") {
+			tops = append(tops, i)
+			if !strings.HasSuffix(line, "╮") || ui.VisibleWidth(line) != 102 {
+				t.Fatalf("inconsistent frame: %q", line)
+			}
+		}
+	}
+	if len(tops) != 3 || !strings.Contains(lines[tops[0]], "Usage") || !strings.Contains(lines[tops[1]], "Filters") || !strings.Contains(lines[tops[2]], "Programs") || tops[2]-tops[1] != 3 || len(lines) != 30 || !strings.Contains(lines[29], "1/1") {
+		t.Fatal(frame)
+	}
+}
+
+func TestStatsOwnerResetClearsRankingWhileWaiting(t *testing.T) {
+	m := New(nil, nil)
+	m.SetSize(84, 26)
+	m.report = protocol.TrafficReport{Count: 1, Rows: []protocol.TrafficRow{{Label: "old program"}}}
+	m.loaded = true
+	m.ResetOwner()
+	view := ansi.Strip(m.View())
+	if strings.Contains(view, "old program") || !strings.Contains(view, "Waiting for history") || !strings.Contains(view, "Programs · 0") {
+		t.Fatal(view)
 	}
 }

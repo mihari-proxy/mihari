@@ -13,6 +13,19 @@ var rankingTitles = map[string]string{
 	"egress": "Configured egress", "process": "Process instances",
 }
 
+// rankingCapacity reserves the same rows for painting and paging. The normal
+// layout has two borders, a header, a separator and a position indicator.
+func rankingCapacity(height int) int {
+	switch {
+	case height >= 6:
+		return height - 5
+	case height == 5:
+		return 1 // Keep the frame and one item; omit the indicator.
+	default:
+		return max(1, height-1) // Compact header and rows.
+	}
+}
+
 // ranking keeps the selected item visible even when report notices consume
 // more vertical space than was available when requesting this page.
 func (m *Model) ranking(height int) string {
@@ -21,10 +34,8 @@ func (m *Model) ranking(height int) string {
 	}
 	framed := height >= 5 && m.width >= 12
 	width := m.width
-	chrome := 1 // Header; a framed table also has a separator and two borders.
 	if framed {
 		width = ui.SectionTextWidth(m.width - 2)
-		chrome += 3
 	}
 	cols, widths, gap := m.rankingColumns(width)
 	headerFocus := -1
@@ -36,12 +47,21 @@ func (m *Model) ranking(height int) string {
 	if framed {
 		lines = append(lines, "  "+rule)
 	}
-	start, end := ui.VisibleWindow(len(m.report.Rows), height, chrome, false, m.row)
+	focusRow := 0
+	if m.focus == focusRows {
+		focusRow = m.row
+	}
+	capacity := rankingCapacity(height)
+	start, end := ui.VisibleWindow(len(m.report.Rows), capacity, 0, false, focusRow)
 	for i := start; i < end; i++ {
 		lines = append(lines, m.rankingRow(m.report.Rows[i], widths, gap, m.focus == focusRows && i == m.row))
 	}
 	if len(m.report.Rows) == 0 {
-		lines = append(lines, m.theme.Muted.Render("No matching usage"))
+		empty := "No matching usage"
+		if !m.loaded {
+			empty = "—"
+		}
+		lines = append(lines, m.theme.Muted.Render(empty))
 	}
 	if !framed {
 		if height == 1 && m.focus != focusHeader {
@@ -53,10 +73,16 @@ func (m *Model) ranking(height int) string {
 		return strings.Join(lines[:min(len(lines), height)], "\n")
 	}
 	title := fmt.Sprintf("%s · %d", rankingTitles[m.group], m.report.Count)
-	if start < end && end-start < m.report.Count {
-		title = fmt.Sprintf("%s · %d–%d of %d", rankingTitles[m.group], m.offset+start+1, m.offset+end, m.report.Count)
+	// An empty-state message occupies a row just like an item.
+	// Pad once with blank lines; the shared section paints the side borders.
+	body := strings.Join(lines, "\n") + strings.Repeat("\n", max(0, capacity-max(1, end-start)))
+	list := ui.RenderBorderedSection(m.theme, title, body, m.width-2)
+	if height < 6 {
+		return list
 	}
-	return ui.RenderBorderedSection(m.theme, title, strings.Join(lines, "\n"), m.width-2)
+	onRow := m.focus == focusRows && m.row >= 0 && m.row < len(m.report.Rows)
+	indicator := m.theme.Muted.Render(ui.FormatPositionIndicator(onRow, m.offset+m.row+1, m.report.Count))
+	return list + "\n" + ui.PadCell(indicator, m.width-2, ui.AlignRight)
 }
 
 func (m *Model) rankingColumns(width int) ([]ui.TableColumn, []int, int) {

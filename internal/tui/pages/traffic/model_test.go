@@ -153,7 +153,7 @@ func TestStaleReportKeepsItsOwnTrendAndTimeRange(t *testing.T) {
 			m.Update(response{generation: m.generation, err: errors.New("offline")})
 		}
 		v := m.View()
-		for _, want := range []string{"2026-03-01 00:00 — 2026-03-01 00:01", "█·", "No samples yet", "No successful save yet"} {
+		for _, want := range []string{"2026-03-01 00:00 — 00:01", "█·", "No samples yet", "No successful save yet"} {
 			if !strings.Contains(v, want) {
 				t.Errorf("failed=%v: missing %q in %q", failed, want, v)
 			}
