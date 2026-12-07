@@ -3,10 +3,8 @@
 package platform
 
 import (
-	"bufio"
 	"context"
-	"io"
-	"net/netip"
+
 	"os/exec"
 	"runtime"
 	"strconv"
@@ -30,7 +28,7 @@ func trafficSocketOwners(ctx context.Context, wanted map[flowTuple]bool) ownerTa
 		}
 		ports[t.network][t.local.Port()] = true
 	}
-	args := []string{"-nP", "-l", "-F0pfPn"}
+	args := []string{"-nP", "-l", "-F0pftPn"}
 	for network, values := range ports {
 		numbers := make([]string, 0, len(values))
 		for p := range values {
@@ -62,65 +60,6 @@ func trafficSocketOwners(ctx context.Context, wanted map[flowTuple]bool) ownerTa
 		}
 	}
 	return result
-}
-
-func readDarwinFlowOwners(r io.Reader, wanted map[flowTuple]bool, ownerFor func(int) flowOwner) (ownerTables, error) {
-	result := ownerTables{}
-	br := bufio.NewReader(r)
-	cache := map[int]flowOwner{}
-	var pid int
-	var network, name string
-	finish := func() {
-		src, dst, _ := strings.Cut(name, "->")
-		local, err := netip.ParseAddrPort(src)
-		if err != nil {
-			return
-		}
-		peer := netip.AddrPort{}
-		if dst != "" {
-			peer, err = netip.ParseAddrPort(dst)
-			if err != nil {
-				return
-			}
-			peer = netip.AddrPortFrom(peer.Addr().Unmap(), peer.Port())
-		}
-		tuple := flowTuple{network, netip.AddrPortFrom(local.Addr().Unmap(), local.Port()), peer}
-		if !wanted[tuple] {
-			return
-		}
-		owner, ok := cache[pid]
-		if !ok {
-			owner = ownerFor(pid)
-			cache[pid] = owner
-		}
-		result[tuple] = append(result[tuple], owner)
-	}
-	for {
-		field, err := br.ReadString(0)
-		if err == io.EOF {
-			finish()
-			return result, nil
-		}
-		if err != nil {
-			return nil, err
-		}
-		field = strings.TrimLeft(strings.TrimSuffix(field, "\x00"), "\n")
-		if field == "" {
-			continue
-		}
-		switch field[0] {
-		case 'p', 'f':
-			finish()
-			network, name = "", ""
-			if field[0] == 'p' {
-				pid, _ = strconv.Atoi(field[1:])
-			}
-		case 'P':
-			network = strings.ToLower(field[1:])
-		case 'n':
-			name = field[1:]
-		}
-	}
 }
 
 func darwinFlowOwner(pid int) flowOwner {

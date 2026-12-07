@@ -49,3 +49,16 @@ func TestMatchTrafficProcesses_UDPWildcardAndConcreteOwners(t *testing.T) {
 		t.Fatalf("multiple socket owners => %q", id)
 	}
 }
+
+func TestIPv4UDPPortWithIPv6WildcardHasNoProvenOwner(t *testing.T) {
+	r := TrafficProcessRequest{Key: "A", Network: "udp", SourceIP: "192.0.2.4", SourcePort: "50000", Process: "browser", Start: time.Unix(5, 0)}
+	possible := flowTuple{network: "udp", local: netip.MustParseAddrPort("[::]:50000")}
+	tables := ownerTables{possible: {{pid: 42, path: "/test/browser", started: time.Unix(1, 0)}}}
+	if got := matchTrafficProcesses([]TrafficProcessRequest{r}, tables)[r.Key]; got != "" {
+		t.Fatalf("IPv6-only mode is unknown: %s", got)
+	}
+	tables[flowTuple{network: "udp", local: netip.MustParseAddrPort("0.0.0.0:50000")}] = []flowOwner{{pid: 43, path: "/test/browser", started: time.Unix(2, 0)}}
+	if got := matchTrafficProcesses([]TrafficProcessRequest{r}, tables)[r.Key]; got != "" {
+		t.Fatalf("potentially dual-stack conflicting owner: %s", got)
+	}
+}

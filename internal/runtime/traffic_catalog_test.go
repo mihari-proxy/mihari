@@ -7,6 +7,7 @@ import (
 
 	"github.com/mihari-proxy/mihari/internal/mihomo"
 	"github.com/mihari-proxy/mihari/internal/state"
+	"github.com/mihari-proxy/mihari/internal/traffic"
 )
 
 type trafficCatalogFixture struct {
@@ -56,4 +57,17 @@ func TestTrafficCatalog_EmptySubscriptionInvalidatesPriorNodes(t *testing.T) {
 	controller.failure = nil
 	controller.node = "recovered"
 	read("recovered")
+}
+
+func TestTrafficSampler_OnlyStoppedCoreIsExpectedIdle(t *testing.T) {
+	for _, status := range []string{"stopped", "backoff", "degraded", "starting", "missing", "running"} {
+		t.Run(status, func(t *testing.T) {
+			store := state.NewStore(state.Snapshot{Core: state.CoreState{Status: status}})
+			sampler := trafficSampler{m: New(Options{Store: store})}
+			_, _, err := sampler.sample(t.Context())
+			if err == nil || errors.Is(err, traffic.ErrCoreStopped) != (status == "stopped") {
+				t.Fatalf("core status %q without PID returned %v", status, err)
+			}
+		})
+	}
 }

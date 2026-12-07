@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"time"
@@ -43,8 +44,11 @@ func (s *trafficSampler) sample(ctx context.Context) (traffic.Scope, mihomo.Conn
 	source, ok := m.controller.(interface {
 		StatisticsSnapshot(context.Context) (mihomo.Connections, error)
 	})
-	if before.Core.Status != "running" || before.Core.PID == 0 {
+	if before.Core.Status == "stopped" {
 		return scope, mihomo.Connections{}, traffic.ErrCoreStopped
+	}
+	if before.Core.Status != "running" || before.Core.PID == 0 {
+		return scope, mihomo.Connections{}, fmt.Errorf("traffic core unavailable (status %q, PID %d)", before.Core.Status, before.Core.PID)
 	}
 	if !ok {
 		return scope, mihomo.Connections{}, errors.New("traffic core unavailable")

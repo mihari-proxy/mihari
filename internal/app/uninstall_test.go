@@ -52,7 +52,9 @@ func TestUninstaller_RunUnknownFilesDoNotTouchService(t *testing.T) {
 
 func TestUninstaller_RunRemovesRecognizedRootsAfterDaemonStops(t *testing.T) {
 	layout, data, program := uninstallTestLayout(t)
-	writeUninstallFixture(t, data, "mihari.yaml")
+	for _, name := range []string{"mihari.yaml", "traffic.sqlite", "traffic.sqlite-journal", "traffic.sqlite-wal", "traffic.sqlite-shm"} {
+		writeUninstallFixture(t, data, name)
+	}
 	writeUninstallFixture(t, program, "mihari")
 	service := &uninstallFakeService{status: service.StatusStopped}
 	runner := newUninstallTestRunner(t, layout, UninstallerOptions{

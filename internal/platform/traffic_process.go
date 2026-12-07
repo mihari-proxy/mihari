@@ -55,6 +55,9 @@ func (r TrafficProcessRequest) tuples() []flowTuple {
 		wildcard := netip.IPv6Unspecified()
 		if src.Addr().Is4() {
 			wildcard = netip.IPv4Unspecified()
+			// The OS tables do not expose IPV6_V6ONLY. A :: bind on this
+			// port can conflict with IPv4 owners, but cannot prove one.
+			out = append(out, flowTuple{nw, netip.AddrPortFrom(netip.IPv6Unspecified(), src.Port()), netip.AddrPort{}})
 		}
 		out = append(out, flowTuple{nw, netip.AddrPortFrom(wildcard, src.Port()), netip.AddrPort{}})
 	}
@@ -66,15 +69,25 @@ func matchTrafficProcesses(requests []TrafficProcessRequest, owners ownerTables)
 	for _, r := range requests {
 		var found flowOwner
 		ambiguous := false
-		for _, tuple := range r.tuples() {
+		sameFamilyMatch := false
+		tuples := r.tuples()
+		if len(tuples) == 0 {
+			continue
+		}
+		// The first tuple always carries the concrete observed source.
+		sourceV4 := tuples[0].local.Addr().Is4()
+		for _, tuple := range tuples {
 			for _, candidate := range owners[tuple] {
+				if tuple.local.Addr().Is4() == sourceV4 {
+					sameFamilyMatch = true
+				}
 				if candidate.pid <= 0 || (found.pid != 0 && found != candidate) {
 					ambiguous = true
 				}
 				found = candidate
 			}
 		}
-		if ambiguous || found.pid <= 0 || found.started.IsZero() || r.Start.IsZero() || found.started.After(r.Start) {
+		if !sameFamilyMatch || ambiguous || found.pid <= 0 || found.started.IsZero() || r.Start.IsZero() || found.started.After(r.Start) {
 			continue
 		}
 		if r.ProcessPath != "" {

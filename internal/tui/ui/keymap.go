@@ -18,14 +18,15 @@ const (
 )
 
 const (
-	// ModeSearch is the in-page filter field on Connections, Rules, and Logs.
+	// ModeTrafficRange identifies the custom date editor on the Stats page.
 	ModeTrafficRange = "traffic-range"
-	ModeSearch       = "search"
-	ModeDetail       = "detail"
-	ModeColumns      = "columns"
-	ModeRouting      = "routing"
-	ModeForm         = "form"
-	ModePortsEdit    = "ports-edit"
+	// ModeSearch is the in-page filter field on Connections, Rules, and Logs.
+	ModeSearch    = "search"
+	ModeDetail    = "detail"
+	ModeColumns   = "columns"
+	ModeRouting   = "routing"
+	ModeForm      = "form"
+	ModePortsEdit = "ports-edit"
 	// ModePanelMenu identifies Web GUI lifecycle actions for the selected panel.
 	ModePanelMenu = "panel-menu"
 	// ModeLoggingEdit identifies numeric Logging settings text input.
