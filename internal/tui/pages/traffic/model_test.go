@@ -131,7 +131,7 @@ func TestResizeKeepsSelectedAbsoluteRankAndBoundsStaleRows(t *testing.T) {
 	if v := m.View(); strings.Count(v, "\n")+1 > 20 || !strings.Contains(v, "program-35") || !strings.Contains(v, "query failed") {
 		t.Fatal(v)
 	}
-	nextOffset := m.req.Offset + strings.Count(m.View(), "program-")
+	const nextOffset = 36 // program-35 was the final row on screen.
 	_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	if cmd == nil || m.req.Offset != nextOffset {
 		t.Fatalf("paging after resize: %+v", m.req)
@@ -219,4 +219,36 @@ func sampleRanking(t *testing.T, m *Model, msg tea.Msg, warning string) {
 		v.report.Rows = append(v.report.Rows, protocol.TrafficRow{Key: key, Label: key})
 	}
 	m.Update(v)
+}
+
+func TestPagingMovesPastVisibleWindowWhenNoticeShrinksTable(t *testing.T) {
+	for _, key := range []rune{tea.KeyPgDown, tea.KeyPgUp} {
+		t.Run(tea.KeyPressMsg{Code: key}.String(), func(t *testing.T) {
+			c := new(exampleClient)
+			m := New(c, func() (context.Context, context.CancelFunc) { return context.WithCancel(t.Context()) })
+			m.SetSize(58, 20)
+			sampleRanking(t, m, m.SetActive(true)(), "")
+			m.focus = focusRows
+			m.offset = m.req.Limit
+			sampleRanking(t, m, m.load(true)(), "")
+			m.row = len(m.report.Rows) - 1
+			m.remember()
+			m.err = "query failed"
+			m.report.SampleError = "offline"
+			m.report.SaveError = "disk full"
+			capacity := min(m.req.Limit, m.pageLimit())
+			if capacity >= len(m.report.Rows)-1 {
+				t.Fatal("not enough notices for scenario")
+			}
+			firstVisible := m.offset + m.row - capacity + 1
+			want := firstVisible + capacity
+			if key == tea.KeyPgUp {
+				want = max(0, firstVisible-capacity)
+			}
+			_, cmd := m.Update(tea.KeyPressMsg{Code: key})
+			if cmd == nil || m.req.Offset != want {
+				t.Fatalf("page offset %d, want %d", m.req.Offset, want)
+			}
+		})
+	}
 }

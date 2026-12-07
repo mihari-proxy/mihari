@@ -353,11 +353,13 @@ func (m *Model) key(key string) tea.Cmd {
 			return nil
 		}
 		step := min(m.req.Limit, m.pageLimit())
+		first, _ := m.rankingWindow(step)
+		start := m.offset + first
 		if key == "pgup" {
 			step = -step
 		}
-		at := max(0, m.offset+step)
-		if at == m.offset || at >= m.report.Count {
+		at := max(0, start+step)
+		if at == start || at >= m.report.Count {
 			return nil
 		}
 		m.offset = at

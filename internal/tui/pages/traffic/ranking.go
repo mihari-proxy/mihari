@@ -58,12 +58,8 @@ func (m *Model) ranking(height int) string {
 	if framed && height >= 5 {
 		lines = append(lines, "  "+rule)
 	}
-	focusRow := 0
-	if m.focus == focusRows {
-		focusRow = m.row
-	}
 	capacity := rankingCapacity(height)
-	start, end := ui.VisibleWindow(len(m.report.Rows), capacity, 0, false, focusRow)
+	start, end := m.rankingWindow(capacity)
 	for i := start; i < end; i++ {
 		lines = append(lines, m.rankingRow(m.report.Rows[i], widths, gap, m.focus == focusRows && i == m.row))
 	}
@@ -113,6 +109,16 @@ func (m *Model) ranking(height int) string {
 	}
 	indicator := m.theme.Muted.Render(position)
 	return list + "\n" + ui.PadCell(indicator, m.width-2, ui.AlignRight)
+}
+
+// rankingWindow is shared by painting and paging when notices shrink a
+// previously fetched page.
+func (m *Model) rankingWindow(capacity int) (int, int) {
+	focusRow := 0
+	if m.focus == focusRows {
+		focusRow = m.row
+	}
+	return ui.VisibleWindow(len(m.report.Rows), capacity, 0, false, focusRow)
 }
 
 func (m *Model) rankingColumns(width int) ([]ui.TableColumn, []int, int) {
