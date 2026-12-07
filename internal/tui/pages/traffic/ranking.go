@@ -20,8 +20,8 @@ func rankingCapacity(height int) int {
 	switch {
 	case height >= 6:
 		return height - 5
-	case height == 5:
-		return 1 // Keep the frame and one item; omit the indicator.
+	case height >= 3:
+		return 1 // Keep one item; the position moves into the frame title.
 	default:
 		return max(1, height-1) // Compact header and rows.
 	}
@@ -33,10 +33,17 @@ func (m *Model) ranking(height int) string {
 	if height <= 0 {
 		return ""
 	}
-	framed := height >= 5 && m.width >= 12
+	onRow := m.focus == focusRows && m.row >= 0 && m.row < len(m.report.Rows)
+	position := "—"
+	if !m.rankingPending {
+		position = ui.FormatPositionIndicator(onRow, m.offset+m.row+1, m.report.Count)
+	}
+	framed := height >= 3 && m.width >= 12
 	width := m.width
 	if framed {
 		width = ui.SectionTextWidth(m.width - 2)
+	} else if height <= 2 {
+		width = max(1, width-ui.VisibleWidth(position)-1)
 	}
 	cols, widths, gap := m.rankingColumns(width)
 	headerFocus := -1
@@ -44,8 +51,11 @@ func (m *Model) ranking(height int) string {
 		headerFocus = m.column
 	}
 	header, rule := ui.RenderHeaderRow(m.theme, cols, widths, gap, headerFocus, m.focused)
-	lines := []string{"  " + header}
-	if framed {
+	var lines []string
+	if !framed || height >= 4 || m.focus == focusHeader {
+		lines = append(lines, "  "+header)
+	}
+	if framed && height >= 5 {
 		lines = append(lines, "  "+rule)
 	}
 	focusRow := 0
@@ -71,28 +81,35 @@ func (m *Model) ranking(height int) string {
 	}
 	if !framed {
 		if height == 1 && m.focus != focusHeader {
-			return ui.TruncateVisible(lines[1], width)
+			return ui.TruncateVisible(position+" "+lines[1], m.width)
 		}
 		for i := range lines {
 			lines[i] = ui.TruncateVisible(lines[i], width)
+			if height <= 2 {
+				prefix := strings.Repeat(" ", ui.VisibleWidth(position))
+				if i == 0 {
+					prefix = position
+				}
+				lines[i] = ui.TruncateVisible(prefix+" "+lines[i], m.width)
+			}
 		}
 		return strings.Join(lines[:min(len(lines), height)], "\n")
 	}
 	title := rankingTitles[m.group]
-	if !m.rankingPending {
+	if height < 6 {
+		title += " · " + position
+	} else if !m.rankingPending {
 		title = fmt.Sprintf("%s · %d", title, m.report.Count)
 	}
 	// An empty-state message occupies a row just like an item.
 	// Pad once with blank lines; the shared section paints the side borders.
+	if height == 3 && m.focus == focusHeader {
+		lines = lines[:1]
+	}
 	body := strings.Join(lines, "\n") + strings.Repeat("\n", max(0, capacity-max(1, end-start)))
 	list := ui.RenderBorderedSection(m.theme, title, body, m.width-2)
 	if height < 6 {
 		return list
-	}
-	onRow := m.focus == focusRows && m.row >= 0 && m.row < len(m.report.Rows)
-	position := "—"
-	if !m.rankingPending {
-		position = ui.FormatPositionIndicator(onRow, m.offset+m.row+1, m.report.Count)
 	}
 	indicator := m.theme.Muted.Render(position)
 	return list + "\n" + ui.PadCell(indicator, m.width-2, ui.AlignRight)

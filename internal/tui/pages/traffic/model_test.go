@@ -160,3 +160,41 @@ func TestStaleReportKeepsItsOwnTrendAndTimeRange(t *testing.T) {
 		}
 	}
 }
+
+func TestPollingSmallerRankingKeepsProgramUnderCursor(t *testing.T) {
+	c := new(exampleClient)
+	m := New(c, func() (context.Context, context.CancelFunc) { return context.WithCancel(t.Context()) })
+	m.SetSize(100, 34)
+	// Each sample represents the requested slice of a stable program ranking.
+	sample := func(msg tea.Msg, warning string) {
+		t.Helper()
+		v := msg.(response)
+		v.report.Count = 200
+		v.report.SaveError = warning
+		v.report.Rows = nil
+		for i := range m.req.Limit {
+			key := strconv.Itoa(i + m.req.Offset)
+			v.report.Rows = append(v.report.Rows, protocol.TrafficRow{Key: key, Label: "program-" + key})
+		}
+		m.Update(v)
+	}
+	sample(m.SetActive(true)(), "")
+	_, poll := m.Update(tick(m.generation))
+	sample(poll(), "disk full")
+	m.focus, m.row = focusRows, len(m.report.Rows)-1
+	m.remember()
+	want := m.selected
+	previousLimit := m.req.Limit
+	_, poll = m.Update(tick(m.generation))
+	if m.req.Limit >= previousLimit {
+		t.Fatalf("notice did not shrink capacity %d -> %d", previousLimit, m.req.Limit)
+	}
+	if m.row >= len(m.report.Rows) || m.report.Rows[m.row].Key != want {
+		t.Fatal("selection moved before the new report arrived")
+	}
+	sample(poll(), "disk full")
+	_, drill := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if drill == nil || m.req.Filters["program"] != want {
+		t.Fatalf("opened %v instead of program %s", m.req.Filters, want)
+	}
+}

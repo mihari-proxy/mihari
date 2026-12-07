@@ -117,7 +117,7 @@ func TestRanking_ConnsPositionBelowListUsesAbsoluteRank(t *testing.T) {
 	m.focus = focusRows
 	for height := 1; height <= 6; height++ {
 		got := ansi.Strip(m.ranking(height))
-		if !strings.Contains(got, "› app-2") || strings.Count(got, "\n")+1 > height {
+		if !strings.Contains(got, "› app-2") || !strings.Contains(got, "23/90") || strings.Count(got, "\n")+1 > height {
 			t.Fatalf("height %d hides selected row:\n%s", height, got)
 		}
 	}

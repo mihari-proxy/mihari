@@ -32,8 +32,9 @@ func (m *Model) View() string {
 	bar := ui.RenderBorderedSection(m.theme, "Filters", strings.Join(controls, "\n"), m.width-2)
 	title := "Usage"
 	var usage []string
+	height := m.height - len(controls) - 4 // Upper section borders.
 	if m.loaded {
-		title, usage = m.summary(m.reportedQuery)
+		title, usage, height = m.summaryLayout(height)
 	} else {
 		message := "Waiting for history"
 		if m.loading {
@@ -44,9 +45,9 @@ func (m *Model) View() string {
 			status = m.theme.Danger.Render(plain(m.err))
 		}
 		usage = []string{status}
+		height -= len(usage)
 	}
 	top := ui.RenderBorderedSection(m.theme, title, strings.Join(usage, "\n"), m.width-2)
-	height := m.height - len(usage) - len(controls) - 4
 	return strings.Join([]string{top, bar, m.ranking(height)}, "\n")
 }
 
@@ -77,20 +78,35 @@ func (m *Model) filterLines() []string {
 	return append(controls, m.searchBar())
 }
 
+// summaryLayout reserves space for the active ranking even when a refresh
+// reports several outages. Paging uses the same available list height.
+func (m *Model) summaryLayout(height int) (string, []string, int) {
+	q := m.displayedQuery()
+	title, lines := m.summary(q, false)
+	if height-len(lines) < 3 {
+		title, lines = m.summary(q, true)
+	}
+	return title, lines, height - len(lines)
+}
+
 // summary keeps timestamps in the title when space allows. The controls and
 // table use the same rounded sections as the Connections page.
-func (m *Model) summary(q protocol.TrafficQuery) (string, []string) {
+func (m *Model) summary(q protocol.TrafficQuery, compact bool) (string, []string) {
 	r := m.report
 	width := max(1, m.width-4)
-	title := "Usage · " + m.theme.Success.Render("Collecting")
+	status := m.theme.Success.Render("Collecting")
 	if !r.Enabled {
-		title = "Usage · " + m.theme.Muted.Render("Collection stopped")
+		status = m.theme.Muted.Render("Collection stopped")
 	}
+	title := "Usage · " + status
 	asOf := "No samples yet"
 	if !r.LastSample.IsZero() {
 		asOf = "Data as of " + stamp(r.LastSample)
 	}
 	lines := m.metricLines(width)
+	if compact && ui.VisibleWidth(title+" · "+asOf) > width {
+		title = status
+	}
 	if ui.VisibleWidth(title+" · "+asOf) <= width {
 		title += m.theme.Muted.Render(" · " + asOf)
 	} else {
@@ -110,6 +126,13 @@ func (m *Model) summary(q protocol.TrafficQuery) (string, []string) {
 		}
 		lines = append(lines, graph)
 		if legend != "" {
+			if compact && period != "" {
+				key := strings.Join(strings.Fields(legend), " ")
+				if ui.VisibleWidth(key+" "+period) <= width {
+					legend = key + " " + period
+					period = ""
+				}
+			}
 			lines = append(lines, m.theme.Muted.Render(legend))
 		}
 	}
@@ -125,22 +148,38 @@ func (m *Model) summary(q protocol.TrafficQuery) (string, []string) {
 			last = "Last saved " + stamp(r.LastSaved)
 		}
 		failure := "History save failed · " + plain(r.SaveError)
+		if compact {
+			failure = compactNotice("Save · "+plain(r.SaveError), width-ui.VisibleWidth(last)-3)
+		}
 		if ui.VisibleWidth(failure+" · "+last) <= width {
 			lines = append(lines, m.theme.Danger.Render(failure+" · "+last))
 		} else {
 			lines = append(lines, m.theme.Danger.Render(failure), m.theme.Muted.Render(last))
 		}
 	}
-	if r.SampleError != "" {
-		lines = append(lines, m.theme.Warning.Render("Sampling gap · "+plain(r.SampleError)))
-	}
-	if m.err != "" {
-		lines = append(lines, m.theme.Danger.Render(plain(m.err)))
+	if compact && r.SampleError != "" && m.err != "" {
+		half := (width - 3) / 2
+		lines = append(lines, m.theme.Warning.Render(compactNotice("Sampling gap · "+plain(r.SampleError), half))+" · "+m.theme.Danger.Render(compactNotice("Refresh · "+plain(m.err), width-3-half)))
+	} else {
+		if r.SampleError != "" {
+			lines = append(lines, m.theme.Warning.Render("Sampling gap · "+plain(r.SampleError)))
+		}
+		if m.err != "" {
+			lines = append(lines, m.theme.Danger.Render(plain(m.err)))
+		}
 	}
 	for i, line := range lines {
 		lines[i] = ui.TruncateVisible(line, width)
 	}
 	return title, lines
+}
+
+// F2 retains the full diagnostic when two notices share one narrow line.
+func compactNotice(s string, width int) string {
+	if ui.VisibleWidth(s) <= width {
+		return s
+	}
+	return ui.TruncateVisible(s, width-3) + " F2"
 }
 
 func displayPeriod(q protocol.TrafficQuery) string {

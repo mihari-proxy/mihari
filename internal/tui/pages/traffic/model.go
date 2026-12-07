@@ -98,9 +98,7 @@ func New(c Client, factory func() (context.Context, context.CancelFunc)) *Model 
 }
 func (m *Model) ID() ui.PageID { return ui.PageTraffic }
 func (m *Model) pageLimit() int {
-	_, usage := m.summary(m.displayedQuery())
-	// Four border lines belong to the usage and controls sections.
-	height := m.height - len(m.filterLines()) - len(usage) - 4
+	_, _, height := m.summaryLayout(m.height - len(m.filterLines()) - 4)
 	return min(100, rankingCapacity(height))
 }
 
@@ -113,13 +111,23 @@ func (m *Model) SetSize(w, h int) {
 	m.width, m.height = w, h
 	m.sizeDirty = true
 	limit := m.pageLimit()
-	// Keep the selected absolute rank on screen until the new page arrives.
-	old := m.offset
-	align := func(n *navigation) { rank := n.offset + n.row; n.offset = (rank / limit) * limit; n.row = rank % limit }
-	align(&m.navigation)
+	m.alignRanking(limit)
 	for i := range m.stack {
-		align(&m.stack[i])
+		m.stack[i].alignPage(limit)
 	}
+}
+
+func (n *navigation) alignPage(limit int) {
+	rank := n.offset + n.row
+	n.offset = rank / limit * limit
+	n.row = rank % limit
+}
+
+// alignRanking preserves the absolute rank and its matching cached rows until
+// the next page arrives.
+func (m *Model) alignRanking(limit int) {
+	old := m.offset
+	m.alignPage(limit)
 	first := m.offset - old
 	if first >= 0 && first < len(m.report.Rows) {
 		m.report.Rows = m.report.Rows[first:min(len(m.report.Rows), first+limit)]
@@ -203,6 +211,10 @@ func (m *Model) invalidate() {
 func (m *Model) load(clear bool) tea.Cmd {
 	m.invalidate()
 	limit := m.pageLimit()
+	if !clear && m.row >= limit {
+		// A new status or warning can shrink the table between polls.
+		m.alignRanking(limit)
+	}
 	if clear {
 		m.err = ""
 		m.loaded = false
