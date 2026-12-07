@@ -1,9 +1,11 @@
 package traffic
 
 import (
+	"errors"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	controlclient "github.com/mihari-proxy/mihari/internal/control/client"
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
 	"github.com/mihari-proxy/mihari/internal/traffic/usagefmt"
 	"github.com/mihari-proxy/mihari/internal/tui/pages/connections"
@@ -44,6 +46,13 @@ func (m *Model) loadDetail() tea.Cmd {
 func (m *Model) detailResult(v response) tea.Cmd {
 	d := m.detail
 	if v.err != nil {
+		if d.query.Group == "connection" && d.query.Limit > 1 && errors.Is(v.err, controlclient.ErrTrafficPageTooLarge) {
+			rank := d.query.Offset + d.cursor
+			d.query.Limit = max(1, d.query.Limit/2)
+			d.cursor = rank % d.query.Limit
+			d.query.Offset = rank - d.cursor
+			return m.loadDetail()
+		}
 		d.err = v.err.Error()
 		return nil
 	}

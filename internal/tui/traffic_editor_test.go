@@ -173,3 +173,26 @@ func TestStatsKeyboardOpensGrayscaleDetailsAndRestoresRanking(t *testing.T) {
 		t.Fatal("closing group details lost parent")
 	}
 }
+
+func TestTrafficDetailLevelsHonorShellQuit(t *testing.T) {
+	m := goldenModel(t, ui.PageTraffic, 110, 32)
+	p := trafficpage.New(&statsDetailFixture{}, func() (context.Context, context.CancelFunc) { return context.WithCancel(t.Context()) })
+	m.pages[ui.PageTraffic] = p
+	m.resizePages()
+	deliver := func(msg tea.Msg) tea.Cmd { v, cmd := m.Update(msg); m = v.(Model); return cmd }
+	deliver(p.SetActive(true)())
+	m.focus = ui.Focus{Area: ui.FocusContent, Page: ui.PageTraffic}
+	for range 7 {
+		deliver(tea.KeyPressMsg{Code: tea.KeyTab})
+	}
+	deliver(deliver(tea.KeyPressMsg{Code: tea.KeyEnter})())
+	for _, level := range []string{"group", "connection"} {
+		if level == "connection" {
+			deliver(tea.KeyPressMsg{Code: tea.KeyEnter})
+		}
+		quit, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+		if !quit.(Model).quitting || cmd == nil {
+			t.Errorf("q trapped in %s", level)
+		}
+	}
+}

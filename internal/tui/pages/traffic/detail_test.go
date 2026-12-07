@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	controlclient "github.com/mihari-proxy/mihari/internal/control/client"
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
 	"github.com/mihari-proxy/mihari/internal/tui/pages/connections"
 	"github.com/mihari-proxy/mihari/internal/tui/ui"
@@ -184,5 +185,24 @@ func TestGroupDetailsUseConnsSectionBorder(t *testing.T) {
 	want := header(ui.CenterOverlay(m.theme, "", frame, m.width, m.height))
 	if got := header(m.overlayDetails("")); got != want {
 		t.Fatalf("detail frame must use the Conns border and title colors:\ngot %q\nwant %q", got, want)
+	}
+}
+
+func TestOversizedConnectionPagesShrinkWithoutLosingRank(t *testing.T) {
+	c := new(exampleClient)
+	m := New(c, func() (context.Context, context.CancelFunc) { return context.WithCancel(t.Context()) })
+	m.SetSize(90, 32)
+	m.active = true
+	m.detail = &rankDetail{query: protocol.TrafficQuery{Group: "connection", Offset: 72, Limit: 9}, cursor: 7}
+	for _, wantLimit := range []int{4, 2, 1} {
+		_, cmd := m.Update(response{generation: m.generation, err: controlclient.ErrTrafficPageTooLarge})
+		if cmd == nil || m.detail.query.Limit != wantLimit || m.detail.query.Offset+m.detail.cursor != 79 {
+			t.Fatalf("lost selected connection: %+v", m.detail)
+		}
+		cmd()
+	}
+	_, cmd := m.Update(response{generation: m.generation, err: controlclient.ErrTrafficPageTooLarge})
+	if cmd != nil || m.loading || m.detail.err == "" {
+		t.Fatal("single record triggered another automatic query")
 	}
 }
