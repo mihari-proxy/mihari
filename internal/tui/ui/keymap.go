@@ -109,6 +109,7 @@ func Catalog() []KeyBinding {
 		{Keys: []string{"up", "down"}, Display: "↑/↓", Label: "highlight a filter option", Footer: "↑/↓ option", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficFilter},
 		{Keys: []string{"enter"}, Display: "Enter", Label: "choose the highlighted option", Footer: "Enter choose", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficFilter},
 		{Keys: []string{"esc"}, Display: "Esc", Label: "cancel and return to the filter", Footer: "Esc cancel", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficFilter},
+		{Keys: []string{"home", "end"}, Display: "Home/End", Label: "highlight the first or last option", Footer: "Home/End first/last", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficFilter},
 		{Keys: []string{"tab", "shift+tab", "up", "down"}, Display: "Tab/↑/↓", Label: "switch date field", Footer: "Tab field", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficRange},
 		{Keys: []string{"enter"}, Display: "Enter", Label: "advance to the end date or apply the range", Footer: "Enter next/apply", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficRange},
 		{Keys: []string{"esc"}, Display: "Esc", Label: "discard range changes", Footer: "Esc cancel", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficRange},

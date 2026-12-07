@@ -141,6 +141,14 @@ func assertHelpRowsHaveKeyAndLabel(t *testing.T, name, body string) {
 	}
 }
 
+func TestStatsFilterMenuDocumentsOptionEndpoints(t *testing.T) {
+	for _, text := range []string{RenderHelp(PageTraffic, ModeTrafficFilter), RenderFooter(PageTraffic, ModeTrafficFilter, FooterOpt{})} {
+		if !strings.Contains(text, "Home/End") {
+			t.Fatalf("missing option endpoint shortcuts: %s", text)
+		}
+	}
+}
+
 func TestCatalog_FooterTokensHaveBindings(t *testing.T) {
 	cat := Catalog()
 	cases := []struct {
