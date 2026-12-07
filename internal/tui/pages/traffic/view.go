@@ -1,7 +1,6 @@
 package traffic
 
 import (
-	"fmt"
 	"math"
 	"strings"
 	"time"
@@ -19,127 +18,141 @@ var singleLine = strings.NewReplacer("\n", " ", "\r", " ", "\t", " ")
 func plain(s string) string {
 	return singleLine.Replace(diagnostics.EscapeTerminal(s))
 }
-func totals(v protocol.TrafficBytes) string {
-	return "↑ " + ui.FormatBytes(v.Upload) + "  ↓ " + ui.FormatBytes(v.Download)
-}
 func stamp(t time.Time) string {
 	return t.Local().Format(time.DateTime)
 }
-func (m *Model) control(n int, s string) string {
-	if m.focused && m.focus == n {
-		return m.theme.ControlActive.Render(s)
-	}
-	return m.theme.Control.Render(s)
-}
+
+// View places the ranking directly below its controls and keeps usage context
+// outside the row viewport, even when diagnostic lines appear mid-session.
 func (m *Model) View() string {
 	if m.editing {
-		fields := m.fields
-		value := []rune(fields[m.field])
-		cursor := min(m.cursor, len(value))
-		fields[m.field] = string(value[:cursor]) + "│" + string(value[cursor:])
-		return strings.Join([]string{m.theme.Title.Render("Custom time range"), "Local time · YYYY-MM-DD HH:MM", "From  " + fields[0], "To    " + fields[1], m.formError}, "\n")
-	}
-	lan := "[ ] Include LAN"
-	if m.includeLAN {
-		lan = "[x] Include LAN"
-	}
-	if m.saving {
-		lan += " …"
-	}
-	direction := " ↓"
-	if m.ascending {
-		direction = " ↑"
-	}
-	lines := []string{
-		m.control(focusRange, "Range  "+m.preset) + "  " + m.control(focusLAN, lan),
-		m.control(focusOutbound, "Outbound  "+m.outbound) + "  " + m.control(focusGroup, "Group  "+groupNames[m.group]) + "  " + m.control(focusSort, "Sort  "+sortNames[m.sort]+direction),
+		return m.rangeForm()
 	}
 	q := m.req
 	if m.loaded {
 		q = m.reportedQuery
 	}
+	controls := m.controls()
 	if !q.From.IsZero() {
-		lines = append(lines, q.From.Local().Format(minuteLayout)+" — "+q.To.Local().Format(minuteLayout))
+		period := q.From.Local().Format(minuteLayout) + " — " + q.To.Local().Format(minuteLayout)
+		controls = append(controls, m.theme.Muted.Render(period))
 	}
-	if len(m.filters) > 0 {
-		var labels []string
-		for _, k := range groups {
-			if v, ok := m.labels[k]; ok {
-				labels = append(labels, groupNames[k]+" "+plain(v))
+	if len(m.stack) > 0 {
+		const sep = "  ›  "
+		part := max(1, (m.width-4-(len(m.stack)-1)*ui.VisibleWidth(sep))/len(m.stack))
+		var crumbs []string
+		for _, step := range m.stack {
+			group := groupNames[step.group]
+			label := m.labels[step.group]
+			if part < len(group)+10 {
+				crumbs = append(crumbs, rankingLabel(step.group, label, part))
+			} else {
+				crumbs = append(crumbs, group+" "+rankingLabel(step.group, label, part-len(group)-1))
 			}
 		}
-		lines = append(lines, strings.Join(labels, "  /  "))
+		controls = append(controls, m.theme.Info.Render(strings.Join(crumbs, sep)))
 	}
-	if m.err != "" {
-		lines = append(lines, m.theme.Danger.Render(plain(m.err)))
+	frame := func(title string, lines []string) string {
+		return ui.RenderBorderedSection(m.theme, title, strings.Join(lines, "\n"), m.width-2)
 	}
+	bar := frame(ui.ControlsSectionTitle, controls)
 	if !m.loaded {
-		state := "Waiting for history"
-		if m.loading {
-			state = "Loading history…"
+		message := m.theme.Muted.Render("Waiting for history")
+		switch {
+		case m.err != "":
+			message = m.theme.Danger.Render(plain(m.err))
+		case m.loading:
+			message = m.theme.Muted.Render("Loading history…")
 		}
-		return strings.Join(append(lines, state), "\n")
+		return bar + "\n" + frame(rankingTitles[m.group], []string{message})
 	}
+	usage := m.usageLines(q)
+	available := m.height - len(controls) - 2 - len(usage)
+	footer := frame("Usage", usage)
+	if available >= 7 {
+		available -= 2 // Usage borders leave at least one row in a framed table.
+	} else {
+		footer = strings.Join(usage, "\n")
+	}
+	return strings.Join([]string{bar, m.ranking(max(1, available)), footer}, "\n")
+}
+
+func (m *Model) usageLines(q protocol.TrafficQuery) []string {
 	r := m.report
-	status := "Collecting"
+	width := max(1, m.width-4)
+	status := ui.StatusDot(m.theme, ui.TonePositive, "Collecting")
 	if !r.Enabled {
-		status = "Collection stopped"
+		status = ui.StatusDot(m.theme, ui.ToneNeutral, "Collection stopped")
 	}
-	sampleTime := "No samples yet"
+	asOf := "No samples yet"
 	if !r.LastSample.IsZero() {
-		sampleTime = "Data as of " + stamp(r.LastSample)
+		asOf = "Data as of " + stamp(r.LastSample)
 	}
-	lines = append(lines, status+"  ·  "+sampleTime)
+	lines := []string{status + " · " + m.theme.Muted.Render(asOf)}
+	if ui.VisibleWidth(lines[0]) > width {
+		lines = []string{status, m.theme.Muted.Render(asOf)}
+	}
+	lines = append(lines, m.metricLines(width)...)
+	if len(r.Trend) > 0 {
+		graph := trend(r.Trend, q)
+		plot, legend, _ := strings.Cut(graph, "\n")
+		line := m.theme.Muted.Render("Trend  ") + plot
+		if legend != "" && ui.VisibleWidth(line+"   "+strings.TrimSpace(legend)) <= width {
+			line += "   " + m.theme.Muted.Render(strings.TrimSpace(legend))
+			legend = ""
+		}
+		lines = append(lines, line)
+		if legend != "" {
+			lines = append(lines, m.theme.Muted.Render(legend))
+		}
+	}
 	if !r.Earliest.IsZero() && r.Earliest.After(q.From) {
-		lines = append(lines, "History available from "+stamp(r.Earliest))
+		lines = append(lines, m.theme.Muted.Render("History available from "+stamp(r.Earliest)))
 	}
 	if r.SaveError != "" {
-		savedTime := "No successful save yet"
+		last := "No successful save yet"
 		if !r.LastSaved.IsZero() {
-			savedTime = "Last saved " + stamp(r.LastSaved)
+			last = "Last saved " + stamp(r.LastSaved)
 		}
-		lines = append(lines, m.theme.Danger.Render("History save failed · "+savedTime+" · "+plain(r.SaveError)))
+		failure := "History save failed · " + plain(r.SaveError)
+		if ui.VisibleWidth(failure+" · "+last) <= width {
+			lines = append(lines, m.theme.Danger.Render(failure+" · "+last))
+		} else {
+			lines = append(lines, m.theme.Danger.Render(failure), m.theme.Muted.Render(last))
+		}
 	}
 	if r.SampleError != "" {
 		lines = append(lines, m.theme.Warning.Render("Sampling gap · "+plain(r.SampleError)))
 	}
-	lines = append(lines, "Core  "+totals(r.Core)+"   Filtered  "+totals(r.Filtered), "Unknown source  "+totals(r.UnknownSource))
-	if len(r.Trend) > 0 {
-		lines = append(lines, strings.Split("Trend  "+trend(r.Trend, q), "\n")...)
+	if m.err != "" {
+		lines = append(lines, m.theme.Danger.Render(plain(m.err)))
 	}
-	widths := []int{max(7, m.width-31), 9, 9, 9}
-	var header []string
-	for i, k := range columns {
-		label := sortNames[k]
-		if i == 0 {
-			label = groupNames[m.group]
-		}
-		if k == m.sort {
-			label += direction
-		}
-		cell := ui.PadCell(label, widths[i], ui.AlignLeft)
-		if m.focused && m.focus == focusHeader && i == m.column {
-			cell = m.theme.RowFocus.Render(cell)
-		}
-		header = append(header, cell)
+	for i, line := range lines {
+		lines[i] = ui.TruncateVisible(line, width)
 	}
-	lines = append(lines, strings.Join(header, " "))
-	for i, r := range r.Rows {
-		line := fmt.Sprintf("%s %s %s %s", ui.PadCell(plain(r.Label), widths[0], ui.AlignLeft), ui.PadCell(ui.FormatBytes(r.Upload), 9, ui.AlignLeft), ui.PadCell(ui.FormatBytes(r.Download), 9, ui.AlignLeft), ui.FormatBytes(r.Upload+r.Download))
-		if m.focused && m.focus == focusRows && i == m.row {
-			line = m.theme.RowFocus.Render(line)
-		}
-		lines = append(lines, line)
+	return lines
+}
+
+func (m *Model) metricLines(width int) []string {
+	labels := []string{"Filtered", "Core", "Unknown source"}
+	values := []protocol.TrafficBytes{m.report.Filtered, m.report.Core, m.report.UnknownSource}
+	var headings, amounts []string
+	for i, value := range values {
+		pair := ui.StyleTrafficPair(m.theme, "↑ "+ui.FormatBytes(value.Upload), "↓ "+ui.FormatBytes(value.Download))
+		w := max(ui.VisibleWidth(pair), len(labels[i]))
+		headings = append(headings, m.theme.TableHeader.Render(ui.PadCell(labels[i], w, ui.AlignLeft)))
+		amounts = append(amounts, ui.PadCell(pair, w, ui.AlignLeft))
 	}
-	if len(r.Rows) == 0 {
-		lines = append(lines, "No matching usage")
-	} else if r.Count > len(r.Rows) {
-		lines = append(lines, fmt.Sprintf("%d–%d of %d  ·  PgUp/PgDn", m.offset+1, m.offset+len(r.Rows), r.Count))
+	if ui.VisibleWidth(ui.JoinCells(amounts, 3)) <= width {
+		return []string{ui.JoinCells(headings, 3), ui.JoinCells(amounts, 3)}
 	}
-	for i := range lines {
-		lines[i] = ui.TruncateVisible(lines[i], max(1, m.width))
+	var rows []string
+	for i, value := range values {
+		up := ui.PadCell("↑ "+ui.FormatBytes(value.Upload), 12, ui.AlignRight)
+		down := ui.PadCell("↓ "+ui.FormatBytes(value.Download), 12, ui.AlignRight)
+		rows = append(rows, m.theme.TableHeader.Render(ui.PadCell(labels[i], 14, ui.AlignLeft))+"  "+ui.StyleTrafficPair(m.theme, up, down))
 	}
-	return strings.Join(lines, "\n")
+	return rows
 }
 func trend(points []protocol.TrafficPoint, q protocol.TrafficQuery) string {
 	n := max(1, q.Points)

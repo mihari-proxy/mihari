@@ -26,6 +26,9 @@ func TestTrafficEditorResizeAndReconnect(t *testing.T) {
 	updated, _ := m.Update(tea.WindowSizeMsg{Width: 60, Height: 18})
 	m = updated.(Model)
 	m = updateModelKey(t, m, tea.KeyPressMsg{Code: tea.KeyBackspace})
+	// Compare at the original dimensions so responsive framing cannot mask an edit.
+	updated, _ = m.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
+	m = updated.(Model)
 	if p.View() != before {
 		t.Error("hidden editor consumed backspace")
 	}
