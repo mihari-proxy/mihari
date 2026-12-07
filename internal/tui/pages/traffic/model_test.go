@@ -131,7 +131,7 @@ func TestResizeKeepsSelectedAbsoluteRankAndBoundsStaleRows(t *testing.T) {
 	if v := m.View(); strings.Count(v, "\n")+1 > 20 || !strings.Contains(v, "program-35") || !strings.Contains(v, "query failed") {
 		t.Fatal(v)
 	}
-	nextOffset := m.req.Offset + min(m.req.Limit, m.pageLimit())
+	nextOffset := m.req.Offset + strings.Count(m.View(), "program-")
 	_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	if cmd == nil || m.req.Offset != nextOffset {
 		t.Fatalf("paging after resize: %+v", m.req)

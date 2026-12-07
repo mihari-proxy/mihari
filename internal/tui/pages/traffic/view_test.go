@@ -99,7 +99,7 @@ func TestStatsFillsAvailableRowsInWideTerminal(t *testing.T) {
 	}
 	view := ansi.Strip(m.View())
 	lines := strings.Split(view, "\n")
-	if visible := strings.Count(view, "program-"); len(lines) != 30 || visible != m.pageLimit() || !strings.Contains(lines[len(lines)-3], "program-") {
+	if visible := strings.Count(view, "program-"); len(lines) != 30 || visible != m.pageLimit() || !strings.Contains(lines[len(lines)-3], "program-17 ") {
 		t.Fatalf("ranking leaves unused terminal rows (%d/30):\n%s", len(lines), view)
 	}
 }
