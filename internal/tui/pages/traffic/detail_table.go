@@ -2,10 +2,10 @@ package traffic
 
 import (
 	"net"
-	"strings"
 
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
 	"github.com/mihari-proxy/mihari/internal/traffic/usagefmt"
+	"github.com/mihari-proxy/mihari/internal/tui/pages/connections"
 	"github.com/mihari-proxy/mihari/internal/tui/ui"
 )
 
@@ -55,10 +55,8 @@ func (m *Model) detailRow(i int, columns []ui.TableColumn, widths []int) string 
 			if value == "" {
 				value = rankingLabel("program", c.Metadata.ProcessPath, widths[j])
 			}
-		case "chain":
-			value = plain(strings.Join(c.Chains, " ← "))
-		case "rule":
-			value = plain(c.Rule)
+		case "chain", "rule":
+			value = plain(connections.ColumnText(c, col.ID))
 		case "upload":
 			value = m.theme.Success.Render(usagefmt.Amount(uint64(max(0, usage.Upload))))
 		case "download":

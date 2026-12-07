@@ -175,9 +175,9 @@ func (m *Model) renderConnection(connection protocol.Connection, focused bool) [
 			text = m.theme.Success.Render(ui.PadCell("↑"+compactRate(connection.UploadSpeed), 7, ui.AlignRight)) + " " +
 				m.theme.Info.Render(ui.PadCell("↓"+compactRate(connection.DownloadSpeed), 7, ui.AlignRight))
 		case "network":
-			text = ui.StyleNetwork(m.theme, columnValue(connection, col.ID))
+			text = ui.StyleNetwork(m.theme, ColumnText(connection, col.ID))
 		default:
-			text = columnValue(connection, col.ID)
+			text = ColumnText(connection, col.ID)
 		}
 		cells = append(cells, ui.PadCell(text, widths[index], col.Align))
 	}
@@ -240,7 +240,8 @@ func (m *Model) columnsView() string {
 	return strings.Join(append(lines, ui.SaveLabel+" - Enter"), "\n")
 }
 
-func columnValue(connection protocol.Connection, column string) string {
+// ColumnText formats a connection field consistently for the live and historical tables.
+func ColumnText(connection protocol.Connection, column string) string {
 	switch column {
 	case "host":
 		return value(connection.Metadata.Host)

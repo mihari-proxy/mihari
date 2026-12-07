@@ -113,19 +113,23 @@ func TestHistoricalDetailSharesConnsPaneGeometry(t *testing.T) {
 	}
 	// Center the same frame inside the padded content pane as the Conns page.
 	live := ansi.Strip(connections.NewDetail(record, false).View(m.width, m.height))
-	for _, s := range strings.Split(live, "\n") {
-		if strings.Contains(s, ui.ConnectionDetailsTitle) {
-			for _, l := range strings.Split(frame, "\n") {
-				if strings.Contains(l, ui.ConnectionDetailsTitle) {
-					if strings.Index(l, "╭") != strings.Index(s, "╭") || ui.VisibleWidth(strings.Split(strings.Split(l, "╭")[1], "╮")[0]) != ui.VisibleWidth(strings.Split(strings.Split(s, "╭")[1], "╮")[0]) {
-						t.Errorf("geometry mismatch:\n%s\n%s", s, l)
-					}
-					return
-				}
+	headerBounds := func(view string) (int, int) {
+		t.Helper()
+		for _, line := range strings.Split(view, "\n") {
+			if strings.Contains(line, ui.ConnectionDetailsTitle) {
+				start, _, _ := strings.Cut(line, "╭")
+				beforeEnd, _, _ := strings.Cut(line, "╮")
+				return ui.VisibleWidth(start), ui.VisibleWidth(beforeEnd)
 			}
 		}
+		t.Fatal("missing connection detail header")
+		return 0, 0
 	}
-	t.Fatal("no connection detail header")
+	left, right := headerBounds(frame)
+	wantLeft, wantRight := headerBounds(live)
+	if left != wantLeft || right != wantRight {
+		t.Errorf("historical frame spans %d–%d, Conns spans %d–%d", left, right, wantLeft, wantRight)
+	}
 }
 
 func TestDetailHintsMatchAvailableActionsAndUsagePrecision(t *testing.T) {
@@ -147,5 +151,17 @@ func TestDetailHintsMatchAvailableActionsAndUsagePrecision(t *testing.T) {
 	m.detail.connection = connections.NewSampledDetail(protocol.TrafficConnection{})
 	if !strings.Contains(m.FooterHints(), "↑/↓ scroll") || !strings.Contains(help(), "scroll") {
 		t.Fatal("missing scrolling hint")
+	}
+}
+
+func TestUsageConnectionRowShowsRulePayloadAndProxyChain(t *testing.T) {
+	m := New(nil, nil)
+	conn := protocol.Connection{Rule: "Domain", RulePay: "example.test", Chains: []string{"🇯🇵 Tokyo", "Proxies"}}
+	m.detail = &rankDetail{query: protocol.TrafficQuery{Group: "connection"}, report: protocol.TrafficReport{Connections: []protocol.TrafficConnection{{Connection: conn}}}}
+	line := ansi.Strip(m.detailRow(0, []ui.TableColumn{{ID: "chain"}, {ID: "rule"}}, []int{32, 32}))
+	for _, value := range []string{ui.DisplayProxyName("🇯🇵 Tokyo → Proxies"), "Domain example.test"} {
+		if !strings.Contains(line, value) {
+			t.Errorf("row %q is missing %q", line, value)
+		}
 	}
 }

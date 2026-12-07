@@ -584,7 +584,7 @@ func (m *Model) visibleRows() []protocol.Connection {
 	}
 	if m.sortDirection != sortDefault && m.sortColumn != "" {
 		slices.SortStableFunc(filtered, func(first, second protocol.Connection) int {
-			comparison := strings.Compare(columnValue(first, m.sortColumn), columnValue(second, m.sortColumn))
+			comparison := strings.Compare(ColumnText(first, m.sortColumn), ColumnText(second, m.sortColumn))
 			if m.sortColumn == "upload" || m.sortColumn == "download" || m.sortColumn == "traffic" {
 				comparison = compareInt(columnNumber(first, m.sortColumn), columnNumber(second, m.sortColumn))
 			}
