@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"net/netip"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -14,15 +15,27 @@ import (
 
 var procGetExtendedUDPTable = modiphlpapi.NewProc("GetExtendedUdpTable")
 
-func trafficSocketOwners(ctx context.Context, wanted map[flowTuple]bool) ownerTables {
-	type table struct {
-		network string
-		v6      bool
-	}
-	tables := map[table]bool{}
+func trafficExecutableEqual(a, b string) bool { return strings.EqualFold(a, b) }
+
+type windowsFlowTable struct {
+	network string
+	v6      bool
+}
+
+func windowsFlowTables(wanted map[flowTuple]bool) map[windowsFlowTable]bool {
+	tables := map[windowsFlowTable]bool{}
 	for tuple := range wanted {
-		tables[table{tuple.network, tuple.local.Addr().Is6()}] = true
+		tables[windowsFlowTable{tuple.network, true}] = true
+		if tuple.local.Addr().Is4() {
+			tables[windowsFlowTable{tuple.network, false}] = true
+		}
 	}
+	return tables
+}
+
+func trafficSocketOwners(ctx context.Context, wanted map[flowTuple]bool) ownerTables {
+	tables := windowsFlowTables(wanted)
+	var pathBuffer []uint16
 	result := ownerTables{}
 	cache := map[uint32]flowOwner{}
 	for t := range tables {
@@ -53,7 +66,10 @@ func trafficSocketOwners(ctx context.Context, wanted map[flowTuple]bool) ownerTa
 			}
 			owner, ok := cache[pid]
 			if !ok {
-				owner = winFlowOwner(pid)
+				if pathBuffer == nil {
+					pathBuffer = make([]uint16, 32768)
+				}
+				owner = winFlowOwner(pid, pathBuffer)
 				cache[pid] = owner
 			}
 			result[tuple] = append(result[tuple], owner)
@@ -117,7 +133,7 @@ func winFlowTuple(network string, v6 bool, row []byte) (flowTuple, uint32) {
 	return tuple, binary.LittleEndian.Uint32(row[len(row)-4:])
 }
 
-func winFlowOwner(pid uint32) flowOwner {
+func winFlowOwner(pid uint32, buf []uint16) flowOwner {
 	h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
 		return flowOwner{}
@@ -127,7 +143,6 @@ func winFlowOwner(pid uint32) flowOwner {
 	if err := windows.GetProcessTimes(h, &born, &exited, &kernel, &user); err != nil {
 		return flowOwner{}
 	}
-	buf := make([]uint16, 32768)
 	n := uint32(len(buf))
 	if err := windows.QueryFullProcessImageName(h, 0, &buf[0], &n); err != nil {
 		return flowOwner{}

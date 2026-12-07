@@ -60,4 +60,8 @@ func TestHistory_RefusesLinkedDatabase(t *testing.T) {
 	if !errors.Is(err, os.ErrInvalid) {
 		t.Fatalf("want invalid file, got %v", err)
 	}
+	contents, err := os.ReadFile(target)
+	if err != nil || string(contents) != "unrelated" {
+		t.Fatalf("link target changed: %q, %v", contents, err)
+	}
 }

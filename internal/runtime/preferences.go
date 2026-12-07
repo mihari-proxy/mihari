@@ -62,6 +62,9 @@ func (m *Manager) UpdateTUIPreferences(ctx context.Context, operation Operation,
 }
 
 func preferenceMutationError(err error) error {
+	if errors.Is(err, preferences.ErrConflictingTrafficFields) {
+		return diagnostics.Wrap(protocol.APIError{Code: protocol.CodeInvalidArgument, Message: preferences.ErrConflictingTrafficFields.Error()}, err)
+	}
 	if errors.Is(err, preferences.ErrInvalidTraffic) {
 		return diagnostics.Wrap(protocol.APIError{Code: protocol.CodeInvalidArgument, Message: preferences.ErrInvalidTraffic.Error()}, err)
 	}

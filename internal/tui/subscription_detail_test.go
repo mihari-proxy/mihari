@@ -103,7 +103,7 @@ func TestSubscriptionDetail_ResizesWithSaveVisible(t *testing.T) {
 func TestSubscriptionDetail_TextKeysStayInForm(t *testing.T) {
 	m := subscriptionDetailRoot()
 	// Keys must remain page-owned immediately, even before an async InputModeMsg.
-	next, _ := m.Update(tea.KeyPressMsg{Code: '7', Text: "7"})
+	next, _ := m.Update(tea.KeyPressMsg{Code: '1', Text: "1"})
 	m = next.(Model)
 	next, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
 	m = next.(Model)

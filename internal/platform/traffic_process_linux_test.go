@@ -51,3 +51,24 @@ func TestProcTrafficProcessMatch_FromSyntheticTables(t *testing.T) {
 		t.Fatalf("shared socket owner = %q", got)
 	}
 }
+
+func TestProcTrafficUDPWildcardTables(t *testing.T) {
+	for _, tc := range []struct{ ip, procIP string }{{"127.0.0.1", "00000000"}, {"::1", "00000000000000000000000000000000"}} {
+		req := TrafficProcessRequest{Key: "udp", Network: "udp", SourceIP: tc.ip, SourcePort: "50123", Process: "browser", Start: time.Now()}
+		path := filepath.Join(t.TempDir(), "udp")
+		line := "1: " + tc.procIP + ":C3CB " + tc.procIP + ":0000 07 0:0 0:0 0 0 0 4711\n"
+		if err := os.WriteFile(path, []byte(line), 0600); err != nil {
+			t.Fatal(err)
+		}
+		wanted := map[flowTuple]bool{}
+		for _, k := range req.tuples() {
+			wanted[k] = true
+		}
+		inodes := map[string]flowTuple{}
+		readFlowInodes(t.Context(), path, "udp", wanted, inodes)
+		flow, ok := inodes["socket:[4711]"]
+		if !ok || !flow.local.Addr().IsUnspecified() || flow.local.Port() != 50123 {
+			t.Fatalf("wildcard %s: %v", tc.ip, inodes)
+		}
+	}
+}

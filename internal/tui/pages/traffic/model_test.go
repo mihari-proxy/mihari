@@ -22,6 +22,9 @@ func (c *exampleClient) TrafficHistory(_ context.Context, q protocol.TrafficQuer
 }
 func (c *exampleClient) UpdateTUIPreferences(_ context.Context, r protocol.UpdateTUIPreferencesRequest) (protocol.TUIPreferences, error) {
 	c.patch = r
+	if r.TrafficIncludeLAN == nil {
+		return protocol.TUIPreferences{}, errors.New("missing LAN preference patch")
+	}
 	return protocol.TUIPreferences{Revision: 1, Traffic: &protocol.TrafficPreferences{IncludeLAN: *r.TrafficIncludeLAN}}, nil
 }
 func TestRankingKeyboardAndDrill(t *testing.T) {
@@ -131,5 +134,28 @@ func TestResizeKeepsSelectedAbsoluteRankAndBoundsStaleRows(t *testing.T) {
 	_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
 	if cmd == nil || m.req.Offset != 36 {
 		t.Fatalf("paging after resize: %+v", m.req)
+	}
+}
+
+func TestStaleReportKeepsItsOwnTrendAndTimeRange(t *testing.T) {
+	m := New(nil, nil)
+	m.active = true
+	m.SetSize(110, 28)
+	start := time.Date(2026, 3, 1, 0, 0, 0, 0, time.Local)
+	m.req = protocol.TrafficQuery{From: start, To: start.Add(time.Minute), Points: 2}
+	report := protocol.TrafficReport{Trend: []protocol.TrafficPoint{{Minute: start.Unix(), TrafficBytes: protocol.TrafficBytes{Download: 10}}}, SaveError: "save failed"}
+	m.Update(response{generation: m.generation, report: report})
+	m.req.From = start.Add(time.Hour)
+	m.req.To = m.req.From.Add(time.Minute)
+	for _, failed := range []bool{false, true} {
+		if failed {
+			m.Update(response{generation: m.generation, err: errors.New("offline")})
+		}
+		v := m.View()
+		for _, want := range []string{"2026-03-01 00:00 — 2026-03-01 00:01", "█·", "No samples yet", "No successful save yet"} {
+			if !strings.Contains(v, want) {
+				t.Errorf("failed=%v: missing %q in %q", failed, want, v)
+			}
+		}
 	}
 }

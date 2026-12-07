@@ -228,7 +228,7 @@ func (d *pageSettingsDialog) view(width, height int) string {
 		case 1:
 			hintText = "←/→ choose 5, 15 or 30 seconds"
 		case 2:
-			hintText = "Enter edit retention (1–1000000 days)"
+			hintText = fmt.Sprintf("Enter edit retention (1–%d days)", protocol.MaxTrafficRetentionDays)
 		}
 	}
 	if d.editingRetention {

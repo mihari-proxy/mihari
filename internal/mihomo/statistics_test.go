@@ -28,7 +28,7 @@ func TestStatisticsSnapshot_LargeFrameAndProvider(t *testing.T) {
 		t.Fatal("statistics sampling is unavailable")
 	}
 	snapshot, err := source.StatisticsSnapshot(t.Context())
-	if err != nil || snapshot.DownloadTotal != 13 || len(snapshot.Connections) != 1 {
+	if err != nil || snapshot.DownloadTotal != 13 || len(snapshot.Connections) != 1 || len(snapshot.Connections[0].ProviderChains) != 1 || snapshot.Connections[0].ProviderChains[0] != "work" {
 		t.Fatalf("snapshot %+v: %v", snapshot, err)
 	}
 }

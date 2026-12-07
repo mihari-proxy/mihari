@@ -647,7 +647,12 @@ func retainedTrafficHistory(entry migrationEntry) bool {
 }
 
 func trafficHistoryName(name string) bool {
-	return name == "traffic.sqlite" || name == "traffic.sqlite-journal"
+	switch name {
+	case "traffic.sqlite", "traffic.sqlite-journal", "traffic.sqlite-wal", "traffic.sqlite-shm":
+		return true
+	default:
+		return false
+	}
 }
 
 func targetHasBusiness(ctx context.Context, target migrationCapability) (bool, error) {

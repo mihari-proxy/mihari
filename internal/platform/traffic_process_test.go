@@ -2,7 +2,7 @@ package platform
 
 import (
 	"net/netip"
-	"strings"
+
 	"testing"
 	"time"
 )
@@ -24,12 +24,28 @@ func TestMatchTrafficProcesses_IdentityEvidence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got := matchTrafficProcesses([]TrafficProcessRequest{r}, ownerTables{tuple: tc.entries})[r.Key]
 			if tc.want {
-				if !strings.Contains(got, "210") || !strings.Contains(got, started.Format(time.RFC3339)) {
+				if got != "PID 210 · "+started.Format(time.RFC3339Nano) {
 					t.Fatalf("identity=%q", got)
 				}
 			} else if got != "" {
 				t.Fatalf("ambiguous identity=%q", got)
 			}
 		})
+	}
+}
+
+func TestMatchTrafficProcesses_UDPWildcardAndConcreteOwners(t *testing.T) {
+	now := time.Now()
+	r := TrafficProcessRequest{Key: "test", Network: "udp", SourceIP: "127.0.0.1", SourcePort: "50000", DestIP: "192.0.2.10", DestPort: "123", Process: "browser", Start: now}
+	wildcard := flowTuple{"udp", netip.MustParseAddrPort("0.0.0.0:50000"), netip.AddrPort{}}
+	owner := flowOwner{12, "/test/browser", now.Add(-time.Hour)}
+	tables := ownerTables{wildcard: {owner}}
+	if id := matchTrafficProcesses([]TrafficProcessRequest{r}, tables)[r.Key]; id == "" {
+		t.Fatal("single wildcard owner missing")
+	}
+	specific := flowTuple{"udp", netip.MustParseAddrPort("127.0.0.1:50000"), netip.AddrPort{}}
+	tables[specific] = []flowOwner{{13, "/test/browser", owner.started}}
+	if id := matchTrafficProcesses([]TrafficProcessRequest{r}, tables)[r.Key]; id != "" {
+		t.Fatalf("multiple socket owners => %q", id)
 	}
 }

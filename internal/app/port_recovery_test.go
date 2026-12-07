@@ -94,3 +94,21 @@ func TestPortRecovery_InitializationErrorsIdentifyStage(t *testing.T) {
 		})
 	}
 }
+
+func TestPortRecovery_OffersTrafficChoiceOnlyOnFreshInstall(t *testing.T) {
+	for _, fresh := range []bool{true, false} {
+		paths := platform.NewPaths(t.TempDir())
+		settings := config.Defaults()
+		settings.ControllerSecret = strings.Repeat("ab", 32)
+		if err := config.Save(paths.Settings, settings); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewPortRecovery(paths, state.NewStore(state.Snapshot{}), &ManagedPortConflict{}, nil, fresh); err != nil {
+			t.Fatal(err)
+		}
+		recovered, err := onboarding.Load(paths.Onboarding)
+		if err != nil || recovered.TrafficChoicePending != fresh {
+			t.Fatalf("fresh=%v persisted=%+v err=%v", fresh, recovered, err)
+		}
+	}
+}

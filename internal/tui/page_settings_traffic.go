@@ -3,6 +3,8 @@ package tui
 import (
 	"fmt"
 	"strconv"
+
+	"github.com/mihari-proxy/mihari/internal/control/protocol"
 )
 
 func (d *pageSettingsDialog) confirmSave() ModalAction {
@@ -43,7 +45,7 @@ func (d *pageSettingsDialog) trafficKey(key string) bool {
 		}
 	case "left", "right":
 		if d.focus.field == 1 {
-			values := [...]int{5, 15, 30}
+			values := protocol.TrafficIntervals()
 			for i, v := range values {
 				if d.draftTraffic.IntervalSeconds == v {
 					if key == "left" {
@@ -62,6 +64,7 @@ func (d *pageSettingsDialog) trafficKey(key string) bool {
 	d.clearSaveFeedback()
 	return true
 }
+
 func (d *pageSettingsDialog) editRetention(key string) {
 	switch key {
 	case "esc":
@@ -69,8 +72,8 @@ func (d *pageSettingsDialog) editRetention(key string) {
 		d.clearSaveFeedback()
 	case "enter":
 		days, err := strconv.Atoi(d.retentionInput)
-		if err != nil || days < 1 || days > 1000000 {
-			d.err = "Enter a retention from 1 to 1000000 days"
+		if err != nil || !protocol.ValidTrafficRetention(days) {
+			d.err = fmt.Sprintf("Enter a retention from 1 to %d days", protocol.MaxTrafficRetentionDays)
 			return
 		}
 		d.draftTraffic.RetentionDays = days
@@ -92,9 +95,14 @@ func (d *pageSettingsDialog) editRetention(key string) {
 			d.retentionInput = ""
 			d.retentionSelected = false
 		}
-		if len(d.retentionInput) < 7 {
+		// Keep one extra digit so Enter rejects an overlong number instead of accepting its prefix.
+		maxDigits := len(strconv.Itoa(protocol.MaxTrafficRetentionDays))
+		if len(d.retentionInput) <= maxDigits {
 			d.retentionInput += key
 		}
 		d.clearSaveFeedback()
+		if len(d.retentionInput) > maxDigits {
+			d.err = fmt.Sprintf("Enter a retention from 1 to %d days", protocol.MaxTrafficRetentionDays)
+		}
 	}
 }

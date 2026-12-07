@@ -19,12 +19,13 @@ const (
 
 const (
 	// ModeSearch is the in-page filter field on Connections, Rules, and Logs.
-	ModeSearch    = "search"
-	ModeDetail    = "detail"
-	ModeColumns   = "columns"
-	ModeRouting   = "routing"
-	ModeForm      = "form"
-	ModePortsEdit = "ports-edit"
+	ModeTrafficRange = "traffic-range"
+	ModeSearch       = "search"
+	ModeDetail       = "detail"
+	ModeColumns      = "columns"
+	ModeRouting      = "routing"
+	ModeForm         = "form"
+	ModePortsEdit    = "ports-edit"
 	// ModePanelMenu identifies Web GUI lifecycle actions for the selected panel.
 	ModePanelMenu = "panel-menu"
 	// ModeLoggingEdit identifies numeric Logging settings text input.
@@ -98,7 +99,10 @@ func Catalog() []KeyBinding {
 		{Keys: []string{"pgup", "pgdown"}, Display: "PgUp/PgDn", Label: "page through groups and node cards", Scope: ScopePage, Page: PageProxies},
 
 		{Keys: []string{"up", "down", "tab", "shift+tab"}, Display: "↑/↓ · Tab", Label: "select a control, column header or data row", Scope: ScopePage, Page: PageTraffic},
-		{Keys: []string{"left", "right", "enter"}, Display: "←/→ · Enter", Label: "change selection, sort column or inspect a row", Footer: "Enter inspect/sort", Scope: ScopePage, Page: PageTraffic},
+		{Keys: []string{"left", "right", "enter", "space"}, Display: "←/→ · Enter/Space", Label: "cycle a control; press Enter to sort or inspect a row", Footer: "Enter inspect/sort", Scope: ScopePage, Page: PageTraffic},
+		{Keys: []string{"tab", "shift+tab", "up", "down"}, Display: "Tab/↑/↓", Label: "switch date field", Footer: "Tab field", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficRange},
+		{Keys: []string{"enter"}, Display: "Enter", Label: "advance to the end date or apply the range", Footer: "Enter next/apply", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficRange},
+		{Keys: []string{"esc"}, Display: "Esc", Label: "discard range changes", Footer: "Esc cancel", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficRange},
 		{Keys: []string{"pgup", "pgdown"}, Display: "PgUp/PgDn", Label: "previous or next ranking page", Footer: "PgUp/PgDn page", Scope: ScopePage, Page: PageTraffic},
 		{Keys: []string{"/"}, Display: "/", Label: "search from page content", Footer: "/ search · Ctrl+F", Scope: ScopePage, Page: PageConnections},
 		{Keys: []string{"ctrl+f"}, Display: "Ctrl+F", Label: "focus search from the rail or page content", Scope: ScopePage, Page: PageConnections},
@@ -293,7 +297,7 @@ func renderPageFooter(page PageID, mode string, opt FooterOpt) string {
 	switch mode {
 	case ModeSubscriptionInput, ModeSubscriptionSubmit, ModeSubscriptionSaving, ModeSubscriptionCycle, ModeSubscriptionUnknown, ModeSubscriptionWaiting, ModeSubscriptionConfirm, ModeSubscriptionAction, ModeSubscriptionActionWaiting:
 		return joinFooter(footerTokens(func(b KeyBinding) bool { return b.Mode == mode }))
-	case ModeSearch, ModeLogFilter:
+	case ModeSearch, ModeLogFilter, ModeTrafficRange:
 		tokens := footerTokens(func(b KeyBinding) bool {
 			return b.Mode == mode && (b.Page == "" || b.Page == page)
 		})
@@ -415,6 +419,8 @@ func RenderHelp(active PageID, mode string) string {
 // modeTitle supplies the heading for a contextual shortcut group.
 func modeTitle(mode string) string {
 	switch mode {
+	case ModeTrafficRange:
+		return "Custom time range"
 	case ModeRouting:
 		return "Routing Mode"
 	case ModePanelMenu:

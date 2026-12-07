@@ -23,6 +23,20 @@ const maxStatisticsBytes = 1024 << 20
 // ErrStatisticsTooLarge identifies an entire snapshot rejected for exceeding the sampler budget.
 var ErrStatisticsTooLarge = errors.New("statistics response exceeds 1024 MiB")
 
+// Track non-EOF transport errors separately from JSON errors emitted by the decoder.
+type statisticsReader struct {
+	io.Reader
+	readErr error
+}
+
+func (r *statisticsReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		r.readErr = err
+	}
+	return n, err
+}
+
 type statisticsSnapshot Connections
 
 func (s *statisticsSnapshot) read(body io.Reader) error {
@@ -97,7 +111,10 @@ func (s *statisticsSnapshot) readConnections(d *json.Decoder) error {
 		if err := d.Decode(&conn); err != nil {
 			return err
 		}
-		if conn.ID == "" || conn.Upload < 0 || conn.Download < 0 {
+		if conn.ID == "" {
+			return errors.New("missing connection ID")
+		}
+		if conn.Upload < 0 || conn.Download < 0 {
 			return errors.New("invalid connection counters")
 		}
 		if _, exists := ids[conn.ID]; exists {

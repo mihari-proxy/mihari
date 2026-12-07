@@ -43,7 +43,10 @@ func (s *trafficSampler) sample(ctx context.Context) (traffic.Scope, mihomo.Conn
 	source, ok := m.controller.(interface {
 		StatisticsSnapshot(context.Context) (mihomo.Connections, error)
 	})
-	if !ok || before.Core.Status != "running" || before.Core.PID == 0 {
+	if before.Core.Status != "running" || before.Core.PID == 0 {
+		return scope, mihomo.Connections{}, traffic.ErrCoreStopped
+	}
+	if !ok {
 		return scope, mihomo.Connections{}, errors.New("traffic core unavailable")
 	}
 	raw, err := source.StatisticsSnapshot(ctx)
@@ -54,28 +57,25 @@ func (s *trafficSampler) sample(ctx context.Context) (traffic.Scope, mihomo.Conn
 		s.nodes = nil
 		s.subscription = ""
 	} else if s.subscription != scope.Subscription || s.catalogRevision != before.Config.ObservedRevision || time.Since(s.refreshed) >= time.Minute {
-		s.nodes = nil
-		if proxies, err := m.Proxies(ctx); err == nil {
-			s.nodes = make(map[string]bool, len(proxies.Proxies))
-			for name := range proxies.Proxies {
-				s.nodes[name] = true
-			}
+		global, globalErr := m.Proxies(ctx)
+		var providers mihomo.ProxyProviders
+		var providerErr error
+		if _, supported := m.controller.(proxyProviderController); supported {
+			providers, providerErr = m.proxyProviders(ctx)
 		}
-		if providers, ok := m.controller.(proxyProviderController); ok {
-			if list, err := providers.ProxyProviders(ctx); err == nil {
-				if s.nodes == nil {
-					s.nodes = map[string]bool{}
-				}
-				for _, provider := range list.Providers {
-					for _, node := range provider.Proxies {
-						s.nodes[node.Name] = true
-					}
-				}
-			}
+		catalog, _, _ := resolveProxyCatalog(global, providers)
+		s.nodes = make(map[string]bool, len(catalog.Proxies))
+		for name := range catalog.Proxies {
+			s.nodes[name] = true
 		}
 		s.subscription = scope.Subscription
 		s.catalogRevision = before.Config.ObservedRevision
-		s.refreshed = time.Now()
+		s.refreshed = time.Time{}
+		if err := errors.Join(globalErr, providerErr); err != nil {
+			m.reportWarning(ctx, "traffic", "catalog.refresh", err)
+		} else {
+			s.refreshed = time.Now()
+		}
 	}
 	scope.Nodes = s.nodes
 	for _, sub := range before.Subscriptions {
@@ -85,7 +85,9 @@ func (s *trafficSampler) sample(ctx context.Context) (traffic.Scope, mihomo.Conn
 		}
 	}
 	addresses, err := net.InterfaceAddrs()
-	if err == nil {
+	if err != nil {
+		m.reportWarning(ctx, "traffic", "source.interfaces", err)
+	} else {
 		scope.Local = map[netip.Addr]bool{}
 		for _, addr := range addresses {
 			prefix, err := netip.ParsePrefix(addr.String())

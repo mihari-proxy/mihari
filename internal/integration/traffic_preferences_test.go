@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	controlclient "github.com/mihari-proxy/mihari/internal/control/client"
@@ -78,4 +79,17 @@ func TestTrafficPreferences_SetupAndSubsequentEdits(t *testing.T) {
 	if !errors.As(err, &api) || api.Code != protocol.CodeInvalidArgument {
 		t.Fatalf("invalid retention accepted: %v", err)
 	}
+	after, err := c.TUIPreferences(ctx)
+	if err != nil || after.Revision != p.Revision || after.EffectiveTraffic() != want {
+		t.Fatalf("rejected save changed settings: %+v, %v", after, err)
+	}
+	_, err = c.UpdateTUIPreferences(ctx, protocol.UpdateTUIPreferencesRequest{OperationID: "conflicting-traffic", Traffic: &want, TrafficIncludeLAN: &yes})
+	if !errors.As(err, &api) || api.Code != protocol.CodeInvalidArgument || !strings.Contains(api.Message, "traffic_include_lan") {
+		t.Fatalf("unrelated error for conflicting fields: %v", err)
+	}
+	_, err = c.UpdateOnboarding(ctx, protocol.OnboardingUpdateRequest{OperationID: "traffic-only", TrafficEnabled: &yes})
+	if !errors.As(err, &api) || api.Message != "traffic choice requires final setup completion" {
+		t.Fatalf("traffic-only error: %v", err)
+	}
+
 }

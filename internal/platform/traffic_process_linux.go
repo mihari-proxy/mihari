@@ -56,6 +56,8 @@ func procTrafficSocketOwners(ctx context.Context, root string, wanted map[flowTu
 		return nil
 	}
 	result := ownerTables{}
+	// Visit each PID once for the batch. A later PID can hold an inherited
+	// descriptor for an already-found inode and invalidate its attribution.
 	for _, entry := range entries {
 		if ctx.Err() != nil {
 			return nil

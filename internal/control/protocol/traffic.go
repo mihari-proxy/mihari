@@ -2,6 +2,15 @@ package protocol
 
 import "time"
 
+// MaxTrafficRetentionDays bounds saved and queried retention policies.
+const MaxTrafficRetentionDays = 1_000_000
+
+// TrafficIntervals returns the supported observation intervals in seconds.
+func TrafficIntervals() [3]int { return [3]int{5, 15, 30} }
+
+// ValidTrafficRetention checks the inclusive range for local calendar days.
+func ValidTrafficRetention(days int) bool { return days >= 1 && days <= MaxTrafficRetentionDays }
+
 // TrafficPreferences controls collection and the initial history view.
 type TrafficPreferences struct {
 	Enabled         bool `json:"enabled"`
@@ -12,7 +21,7 @@ type TrafficPreferences struct {
 
 // DefaultTrafficPreferences leaves older installations idle.
 func DefaultTrafficPreferences() TrafficPreferences {
-	return TrafficPreferences{IntervalSeconds: 5, RetentionDays: 30}
+	return TrafficPreferences{IntervalSeconds: TrafficIntervals()[0], RetentionDays: 30}
 }
 
 // TrafficQuery selects inclusive minute endpoints, dimensions and one page of ranked results.
@@ -43,7 +52,8 @@ type TrafficRow struct {
 	TrafficBytes
 }
 
-// TrafficPoint is one display bucket; a gap can coexist with observed bytes.
+// TrafficPoint is one display bucket. Minute is its start in Unix seconds on a minute boundary.
+// A gap can coexist with observed bytes.
 type TrafficPoint struct {
 	Stopped bool  `json:"stopped,omitempty"`
 	Minute  int64 `json:"minute"`

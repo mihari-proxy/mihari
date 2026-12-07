@@ -14,6 +14,7 @@ type OnboardingStatus struct {
 }
 
 type OnboardingUpdateRequest struct {
+	// TrafficEnabled accompanies complete=true in setup mode. Endpoint and allow_lan fields must be omitted.
 	TrafficEnabled *bool `json:"traffic_enabled,omitempty"`
 	AllowLAN       *bool `json:"allow_lan,omitempty"`
 	// ExecutionMode optionally selects daemon-owned setup target execution.

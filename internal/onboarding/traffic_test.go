@@ -18,9 +18,12 @@ func TestSetupTrafficChoice_ReopensWithCompletion(t *testing.T) {
 	if _, err = s.UpdateSetup(&yes, &yes); err != nil {
 		t.Fatal(err)
 	}
-	state, err := Load(path)
-	if err != nil || !state.Complete || !state.TrafficEnabled {
-		t.Fatalf("saved state %+v, %v", state, err)
+	reopened, err := Open(Options{StatePath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state := reopened.State(); !state.Complete || !state.TrafficEnabled {
+		t.Fatalf("reopened state %+v", state)
 	}
 }
 

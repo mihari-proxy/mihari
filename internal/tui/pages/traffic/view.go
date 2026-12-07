@@ -23,9 +23,6 @@ func totals(v protocol.TrafficBytes) string {
 	return "↑ " + ui.FormatBytes(v.Upload) + "  ↓ " + ui.FormatBytes(v.Download)
 }
 func stamp(t time.Time) string {
-	if t.IsZero() {
-		return "No data"
-	}
 	return t.Local().Format(time.DateTime)
 }
 func (m *Model) control(n int, s string) string {
@@ -40,7 +37,7 @@ func (m *Model) View() string {
 		value := []rune(fields[m.field])
 		cursor := min(m.cursor, len(value))
 		fields[m.field] = string(value[:cursor]) + "│" + string(value[cursor:])
-		return strings.Join([]string{m.theme.Title.Render("Custom time range"), "Local time · YYYY-MM-DD HH:MM", "From  " + fields[0], "To    " + fields[1], m.formError, "Tab switch field · Enter apply · Esc cancel"}, "\n")
+		return strings.Join([]string{m.theme.Title.Render("Custom time range"), "Local time · YYYY-MM-DD HH:MM", "From  " + fields[0], "To    " + fields[1], m.formError}, "\n")
 	}
 	lan := "[ ] Include LAN"
 	if m.includeLAN {
@@ -57,8 +54,12 @@ func (m *Model) View() string {
 		m.control(focusRange, "Range  "+m.preset) + "  " + m.control(focusLAN, lan),
 		m.control(focusOutbound, "Outbound  "+m.outbound) + "  " + m.control(focusGroup, "Group  "+groupNames[m.group]) + "  " + m.control(focusSort, "Sort  "+sortNames[m.sort]+direction),
 	}
-	if !m.req.From.IsZero() {
-		lines = append(lines, m.req.From.Local().Format(minuteLayout)+" — "+m.req.To.Local().Format(minuteLayout))
+	q := m.req
+	if m.loaded {
+		q = m.reportedQuery
+	}
+	if !q.From.IsZero() {
+		lines = append(lines, q.From.Local().Format(minuteLayout)+" — "+q.To.Local().Format(minuteLayout))
 	}
 	if len(m.filters) > 0 {
 		var labels []string
@@ -84,19 +85,27 @@ func (m *Model) View() string {
 	if !r.Enabled {
 		status = "Collection stopped"
 	}
-	lines = append(lines, status+"  ·  Data as of "+stamp(r.LastSample))
-	if !r.Earliest.IsZero() && r.Earliest.After(m.req.From) {
+	sampleTime := "No samples yet"
+	if !r.LastSample.IsZero() {
+		sampleTime = "Data as of " + stamp(r.LastSample)
+	}
+	lines = append(lines, status+"  ·  "+sampleTime)
+	if !r.Earliest.IsZero() && r.Earliest.After(q.From) {
 		lines = append(lines, "History available from "+stamp(r.Earliest))
 	}
 	if r.SaveError != "" {
-		lines = append(lines, m.theme.Danger.Render("History save failed · Last saved "+stamp(r.LastSaved)+" · "+plain(r.SaveError)))
+		savedTime := "No successful save yet"
+		if !r.LastSaved.IsZero() {
+			savedTime = "Last saved " + stamp(r.LastSaved)
+		}
+		lines = append(lines, m.theme.Danger.Render("History save failed · "+savedTime+" · "+plain(r.SaveError)))
 	}
 	if r.SampleError != "" {
 		lines = append(lines, m.theme.Warning.Render("Sampling gap · "+plain(r.SampleError)))
 	}
 	lines = append(lines, "Core  "+totals(r.Core)+"   Filtered  "+totals(r.Filtered), "Unknown source  "+totals(r.UnknownSource))
 	if len(r.Trend) > 0 {
-		lines = append(lines, strings.Split("Trend  "+trend(r.Trend, m.req), "\n")...)
+		lines = append(lines, strings.Split("Trend  "+trend(r.Trend, q), "\n")...)
 	}
 	widths := []int{max(7, m.width-31), 9, 9, 9}
 	var header []string

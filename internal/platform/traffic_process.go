@@ -50,6 +50,13 @@ func (r TrafficProcessRequest) tuples() []flowTuple {
 	}
 	if nw == "udp" {
 		out = append(out, flowTuple{nw, src, netip.AddrPort{}})
+		// Unconnected UDP sockets may bind a wildcard on the observed interface's
+		// address family. Consider both wildcard and specific owners for ambiguity.
+		wildcard := netip.IPv6Unspecified()
+		if src.Addr().Is4() {
+			wildcard = netip.IPv4Unspecified()
+		}
+		out = append(out, flowTuple{nw, netip.AddrPortFrom(wildcard, src.Port()), netip.AddrPort{}})
 	}
 	return out
 }
@@ -71,10 +78,10 @@ func matchTrafficProcesses(requests []TrafficProcessRequest, owners ownerTables)
 			continue
 		}
 		if r.ProcessPath != "" {
-			if filepath.Clean(r.ProcessPath) != filepath.Clean(found.path) {
+			if !trafficExecutableEqual(filepath.Clean(r.ProcessPath), filepath.Clean(found.path)) {
 				continue
 			}
-		} else if r.Process == "" || r.Process != filepath.Base(found.path) {
+		} else if r.Process == "" || !trafficExecutableEqual(r.Process, filepath.Base(found.path)) {
 			continue
 		}
 		result[r.Key] = fmt.Sprintf("PID %d · %s", found.pid, found.started.UTC().Format(time.RFC3339Nano))

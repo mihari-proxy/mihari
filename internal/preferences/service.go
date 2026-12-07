@@ -174,7 +174,7 @@ func (s *Service) Update(ctx context.Context, update Update) (Preferences, error
 	next := s.Snapshot()
 	if update.TrafficIncludeLAN != nil {
 		if update.Traffic != nil {
-			return Preferences{}, ErrInvalidTraffic
+			return Preferences{}, ErrConflictingTrafficFields
 		}
 		next.Traffic.IncludeLAN = *update.TrafficIncludeLAN
 	}

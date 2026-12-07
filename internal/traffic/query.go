@@ -121,7 +121,7 @@ func (h *history) report(ctx context.Context, q protocol.TrafficQuery, overlays 
 		}
 	}
 	var first sql.NullInt64
-	if err = tx.QueryRowContext(ctx, "SELECT min(minute) FROM (SELECT min(minute) AS minute FROM counters UNION ALL SELECT min(minute) FROM preview_counters)").Scan(&first); err != nil {
+	if err = tx.QueryRowContext(ctx, "SELECT min(minute) FROM (SELECT min(minute) AS minute FROM counters UNION ALL SELECT min(minute) FROM preview_counters UNION ALL SELECT min(lo) FROM gaps UNION ALL SELECT min(lo) FROM preview_gaps)").Scan(&first); err != nil {
 		return out, err
 	}
 	if first.Valid {
@@ -165,7 +165,8 @@ func (h *history) report(ctx context.Context, q protocol.TrafficQuery, overlays 
 	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
 		return out, err
 	}
-	width := ((hi-lo)/60 + int64(q.Points)) / int64(q.Points) * 60
+	minuteCount := (hi-lo)/60 + 1
+	width := (minuteCount + int64(q.Points) - 1) / int64(q.Points) * 60
 	bucketExpr := fmt.Sprintf("(%d+(minute-(%d))/%d*%d)", lo, lo, width, width)
 	series := map[int64]protocol.TrafficPoint{}
 	for _, part := range []struct {

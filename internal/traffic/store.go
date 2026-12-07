@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mihari-proxy/mihari/internal/control/protocol"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -167,7 +169,7 @@ func rollback(tx *sql.Tx, resultErr *error) {
 }
 
 func (h *history) prune(ctx context.Context, now time.Time, days int) (resultErr error) {
-	if days < 1 || days > 1000000 {
+	if !protocol.ValidTrafficRetention(days) {
 		return errors.New("invalid retention days")
 	}
 	cutoff := retentionCutoff(now, days)

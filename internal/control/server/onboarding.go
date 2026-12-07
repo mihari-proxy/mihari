@@ -52,7 +52,7 @@ func (s *Server) updateOnboarding(writer http.ResponseWriter, request *http.Requ
 	if !s.decodeControlJSON(writer, request, &body) || !s.requireOperationID(request.Context(), writer, body.OperationID) {
 		return
 	}
-	if body.Complete == nil && body.MixedAddr == nil && body.ControllerAddr == nil && body.WebAddr == nil && body.AllowLAN == nil {
+	if body.TrafficEnabled == nil && body.Complete == nil && body.MixedAddr == nil && body.ControllerAddr == nil && body.WebAddr == nil && body.AllowLAN == nil {
 		s.writeInvalidArgument(request.Context(), writer, "onboarding update is empty")
 		return
 	}

@@ -337,14 +337,14 @@ func (m *Model) Update(message tea.Msg) (ui.Page, tea.Cmd) {
 			m.fail(ui.SetupUnavailable, typed.err)
 			return m, nil
 		}
-		m.status, m.initial = typed.status, typed.status
 		preserve := m.refreshInPlace && len(m.inputs) > 0
+		if offer := typed.status.TrafficChoice; offer != nil && (!preserve || m.status.TrafficChoice == nil || *offer != *m.status.TrafficChoice) {
+			m.trafficChoice = *offer
+		}
+		m.status, m.initial = typed.status, typed.status
 		m.refreshInPlace = false
 		if !preserve {
 			m.inputs = endpointInputs(typed.status)
-			if typed.status.TrafficChoice != nil {
-				m.trafficChoice = *typed.status.TrafficChoice
-			}
 		}
 		if len(m.subscriptionInputs) == 0 {
 			m.subscriptionInputs = subscriptionInputs()
@@ -1207,6 +1207,9 @@ func (m *Model) fetchServiceStatus() tea.Cmd {
 // install-failed fallback when no version was recorded.
 func (m *Model) coreSummary() string {
 	if m.coreResult.Version == "" {
+		if m.coreLocalLoaded && m.coreLocal.LocalReady {
+			return strings.TrimSpace(m.coreLocal.LocalVersion + "  " + ui.SetupReviewCoreLocal)
+		}
 		return ui.SetupReviewCoreFailed
 	}
 	source := ui.SetupReviewCoreLocal
@@ -1238,7 +1241,10 @@ func (m *Model) geoipSummary() string {
 		return ui.SetupReviewGeoIPSkipped
 	}
 	if m.geoipResult == nil {
-		return ui.SetupReviewGeoIPFailed
+		if m.geoipLocalLoaded && m.geoipLocal.Country.Available && m.geoipLocal.ASN.Available {
+			return ui.SetupReviewGeoIPReady
+		}
+		return "Not checked"
 	}
 	if m.geoipResult.Status.Country.Error != "" || m.geoipResult.Status.ASN.Error != "" {
 		return ui.SetupReviewGeoIPFailed

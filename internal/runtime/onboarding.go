@@ -58,9 +58,7 @@ func (m *Manager) UpdateOnboarding(ctx context.Context, operation Operation, upd
 		value, err := retrySetupPreparation(ctx, operation, func() (any, error) { return m.updateOnboardingAttempt(ctx, operation, update) })
 		if err == nil {
 			m.completeResetSetup(ctx, update.Complete)
-			if update.TrafficEnabled != nil {
-				m.notifyTrafficSettings()
-			}
+
 			if snapshot, ok := value.(onboarding.Snapshot); ok {
 				snapshot.Status = m.composeOnboardingStatus(m.onboarding.State())
 				snapshot.Revision = m.store.Load().Revision
@@ -158,6 +156,10 @@ func (m *Manager) updateOnboardingAttempt(ctx context.Context, operation Operati
 		return nil, mapPersistError(err)
 	}
 
+	// UpdateSetup has committed the baseline even if the following revision publication fails.
+	if update.TrafficEnabled != nil {
+		m.notifyTrafficSettings()
+	}
 	m.publishSettings(candidate)
 	if candidate.changed {
 		m.onboardingRestartRequired.Store(true)

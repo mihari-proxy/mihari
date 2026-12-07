@@ -6,6 +6,7 @@ import (
 )
 
 type processResult struct {
+	retried  bool
 	tried    bool
 	instance string
 }
@@ -44,10 +45,18 @@ func (q *identities) take(n int) []platform.TrafficProcessRequest {
 	}
 	return group
 }
-func (q *identities) finish(requests []platform.TrafficProcessRequest, found map[string]string, b *batch) {
+func (q *identities) finish(requests []platform.TrafficProcessRequest, found map[string]string, interrupted bool, b *batch) {
 	for _, r := range requests {
 		instance := ""
-		if _, ok := q.active[r.Key]; ok {
+		if previous, ok := q.active[r.Key]; ok {
+			// A deadline may interrupt a scan before its sockets are inspected. Give
+			// live connections one more attempt behind the rest of the queued work.
+			if interrupted && found[r.Key] == "" && !previous.retried {
+				previous.retried = true
+				q.active[r.Key] = previous
+				q.queue = append(q.queue, r)
+				continue
+			}
 			instance = found[r.Key]
 			q.active[r.Key] = processResult{tried: true, instance: instance}
 		}

@@ -50,7 +50,7 @@ type Model struct {
 	cancel                                                        context.CancelFunc
 	generation                                                    uint64
 	sizeDirty                                                     bool
-	req                                                           protocol.TrafficQuery
+	req, reportedQuery                                            protocol.TrafficQuery
 	report                                                        protocol.TrafficReport
 	err, formError                                                string
 	stack                                                         []navigation
@@ -130,6 +130,13 @@ func (m *Model) RefreshSize() tea.Cmd {
 func (m *Model) SetContentFocused(v bool) { m.focused = v }
 func (m *Model) FocusFirst()              { m.focus = focusRange }
 func (m *Model) Editing() bool            { return m.editing }
+func (m *Model) HelpMode() string {
+	if m.editing {
+		return ui.ModeTrafficRange
+	}
+	return ""
+}
+func (m *Model) FooterHints() string { return ui.RenderFooter(m.ID(), m.HelpMode(), ui.FooterOpt{}) }
 func (m *Model) SetPreferences(p protocol.TUIPreferences) {
 	if m.saving || p.Revision < m.prefRevision {
 		return
@@ -216,6 +223,7 @@ func (m *Model) Update(msg tea.Msg) (ui.Page, tea.Cmd) {
 			m.loaded = true
 			m.err = ""
 			m.report = v.report
+			m.reportedQuery = m.req
 			if m.offset > 0 && m.offset >= v.report.Count {
 				m.offset = max(0, (v.report.Count-1)/m.req.Limit*m.req.Limit)
 				return m, m.load(true)

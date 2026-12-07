@@ -70,7 +70,9 @@ func BenchmarkTrafficSnapshot(b *testing.B) {
 					b.Fatal(err)
 				}
 				a.observe(at.Add(5*time.Second), scope, sample, &result)
+				b.StopTimer()
 				resolveBenchmarkSamples(&a, &result)
+				b.StartTimer()
 			}
 			var program, instance int64
 			for f, v := range result.Facts {
@@ -101,6 +103,6 @@ func resolveBenchmarkSamples(a *accounting, b *batch) {
 				found[r.Key] = "PID synthetic"
 			}
 		}
-		a.identities.finish(group, found, b)
+		a.identities.finish(group, found, false, b)
 	}
 }

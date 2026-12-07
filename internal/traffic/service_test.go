@@ -23,7 +23,7 @@ func TestCollection_DisablingDuringSampleDiscardsLateResult(t *testing.T) {
 		close(started)
 		<-ctx.Done()
 		close(cancelled)
-		return Scope{}, mihomo.Connections{}, ctx.Err()
+		return Scope{PID: 1}, mihomo.Connections{UploadTotal: 555}, nil
 	}})
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -42,6 +42,18 @@ func TestCollection_DisablingDuringSampleDiscardsLateResult(t *testing.T) {
 		t.Fatal("sample continued after disable")
 	}
 	now := time.Now()
+	// Wait for the owner to consume the worker's late successful result.
+	for {
+		observed := make(chan bool, 1)
+		select {
+		case service.queries <- queryRequest{run: func(c *collector) { observed <- c.sampleCancel == nil }}:
+		case <-t.Context().Done():
+			t.Fatal("owner stopped")
+		}
+		if <-observed {
+			break
+		}
+	}
 	report, err := service.Query(t.Context(), protocol.TrafficQuery{From: now, To: now, Group: "program", Sort: "total", Outbound: "all"})
 	if err != nil || report.Enabled || !report.LastSample.IsZero() {
 		t.Fatalf("late publication: %+v %v", report, err)

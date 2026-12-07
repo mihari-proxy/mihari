@@ -7,7 +7,7 @@ import (
 
 func TestPurgeRecognizesOnlyTrafficDatabaseAndJournal(t *testing.T) {
 	root := t.TempDir()
-	for _, name := range []string{"traffic.sqlite", "traffic.sqlite-journal"} {
+	for _, name := range []string{"traffic.sqlite", "traffic.sqlite-journal", "traffic.sqlite-wal", "traffic.sqlite-shm"} {
 		writeUninstallFixture(t, root, name)
 	}
 	targets := []UninstallTarget{{Path: root, Kind: "data"}}

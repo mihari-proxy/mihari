@@ -388,12 +388,17 @@ func (model *Model) syncSystemNetworkStatus() {
 
 // Update routes shell, modal and page events while retaining ownership of asynchronous results.
 func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	oldTraffic, _ := model.pages[model.active].(*trafficpage.Model)
+	editingTraffic := oldTraffic != nil && oldTraffic.Editing()
 	next, command := model.update(message)
 	updated := next.(Model)
 	updated.updateSnapshotDemand(model)
 	if page, ok := updated.pages[ui.PageTraffic].(*trafficpage.Model); ok {
 		if cmd := page.SetActive(updated.active == ui.PageTraffic && !updated.quitting && !updated.reconnecting); cmd != nil {
 			command = tea.Batch(command, cmd)
+		}
+		if editingTraffic && !page.Editing() && updated.inputMode == ui.InputText {
+			updated.inputMode = ui.InputNavigation
 		}
 	}
 	if page, ok := updated.pages[ui.PageProxies].(*proxypage.Model); ok {
@@ -841,6 +846,12 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	name := key.String()
 	if page, ok := model.pages[model.active].(*trafficpage.Model); ok && page.Editing() {
+		if Classify(model.width, model.height) == ui.TooSmall && name != "esc" {
+			return model, nil
+		}
+		if name == "?" {
+			return model.openHelp()
+		}
 		return model.dispatchPage(message)
 	}
 	if page, ok := model.pages[model.active].(*logspage.Model); ok && page.HasLevelDialog() {

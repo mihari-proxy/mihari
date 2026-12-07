@@ -10,7 +10,7 @@ import (
 
 func TestMigration_LeavesTrafficHistoryWithSourceInstance(t *testing.T) {
 	fx := newMigrationFixture(t)
-	files := []string{"traffic.sqlite", "traffic.sqlite-journal"}
+	files := []string{"traffic.sqlite", "traffic.sqlite-journal", "traffic.sqlite-wal", "traffic.sqlite-shm"}
 	for _, name := range files {
 		mustWrite(t, fx.source.osPath(name), []byte("historical bytes"))
 	}
@@ -32,7 +32,7 @@ func TestMigration_LeavesTrafficHistoryWithSourceInstance(t *testing.T) {
 }
 
 func TestMigration_RefusesTargetContainingTrafficHistory(t *testing.T) {
-	for _, name := range []string{"traffic.sqlite", "traffic.sqlite-journal"} {
+	for _, name := range []string{"traffic.sqlite", "traffic.sqlite-journal", "traffic.sqlite-wal", "traffic.sqlite-shm"} {
 		t.Run(name, func(t *testing.T) {
 			fx := newMigrationFixture(t)
 			mustWrite(t, fx.target.osPath(name), []byte("different instance"))

@@ -14,6 +14,11 @@ func TestDarwinTrafficProcessMatch_FieldRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	extra := req
+	extra.InboundPort = "7891"
+	if _, ok := result[extra.tuples()[0]]; ok {
+		t.Fatal("unrequested destination port was retained")
+	}
 	if got := matchTrafficProcesses([]TrafficProcessRequest{req}, result)[req.Key]; got != "PID 123 · 1970-01-01T00:00:05Z" {
 		t.Fatalf("owner = %q", got)
 	}

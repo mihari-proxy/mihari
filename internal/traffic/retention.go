@@ -9,7 +9,7 @@ func retentionCutoff(now time.Time, days int) int64 {
 	return calendar.Start(now.Year(), now.Month(), now.Day()+1-days, now.Location()).Unix()
 }
 
-// Trim the same minute ranges from pending and durable history. Retain identity
+// Trim expired minutes from pending and queued batches before preview or retry. Retain identity
 // repairs: a connection may still have usage in newer, already saved minutes.
 func (b *batch) discardBefore(cutoff int64) {
 	for k := range b.Facts {

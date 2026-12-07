@@ -119,13 +119,7 @@ func (s *Service) Update(complete *bool) (State, error) {
 func (s *Service) UpdateSetup(complete, traffic *bool) (State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	next := s.state
-	if complete != nil {
-		next.Complete = *complete
-		if *complete {
-			next.TrafficChoicePending = false
-		}
-	}
+	next := s.state.withCompletion(complete)
 	if traffic != nil {
 		next.TrafficEnabled = *traffic
 	}
@@ -182,12 +176,28 @@ func decodeState(raw []byte) (State, error) {
 // Load reads existing onboarding state without creating or repairing it.
 func Load(path string) (State, error) { return loadState(path) }
 
-func saveState(path string, state State) (config.CommitResult, error) {
+func (s State) withCompletion(complete *bool) State {
+	if complete != nil {
+		s.Complete = *complete
+		if *complete {
+			s.TrafficChoicePending = false
+		}
+	}
+	return s
+}
+func encodeState(state State) ([]byte, error) {
 	raw, err := json.Marshal(persistedState{TrafficChoicePending: state.TrafficChoicePending, Schema: stateSchema, Complete: state.Complete, TrafficEnabled: state.TrafficEnabled})
 	if err != nil {
-		return config.CommitResult{}, fmt.Errorf("encode onboarding state: %w", err)
+		return nil, fmt.Errorf("encode onboarding state: %w", err)
 	}
-	return config.AtomicWriteWithCommit(path, append(raw, '\n'), 0o600)
+	return append(raw, '\n'), nil
+}
+func saveState(path string, state State) (config.CommitResult, error) {
+	raw, err := encodeState(state)
+	if err != nil {
+		return config.CommitResult{}, err
+	}
+	return config.AtomicWriteWithCommit(path, raw, 0600)
 }
 
 func dataError(message string, causes ...error) error {

@@ -15,6 +15,9 @@ import (
 	"github.com/mihari-proxy/mihari/internal/platform"
 )
 
+// ErrCoreStopped indicates an expected sampling gap while the managed core is idle.
+var ErrCoreStopped = errors.New("managed core stopped")
+
 // Options binds the collector to its daemon-owned policy, core and process lookup.
 type Options struct {
 	Path        string
@@ -42,8 +45,9 @@ type sample struct {
 	at    time.Time
 }
 type identified struct {
-	requests []platform.TrafficProcessRequest
-	result   map[string]string
+	interrupted bool
+	requests    []platform.TrafficProcessRequest
+	result      map[string]string
 }
 type writeBatch struct {
 	id string
@@ -138,6 +142,9 @@ func (c *collector) open(create bool) error {
 	if c.seen.IsZero() && seen > 0 {
 		c.seen = time.Unix(0, seen)
 		c.interrupted = c.seen
+		if !c.policy.Enabled {
+			c.stopped = c.seen
+		}
 	}
 	c.db = h
 	return nil
@@ -158,7 +165,7 @@ func (c *collector) query(ctx context.Context, q protocol.TrafficQuery) (protoco
 	}
 	overlays = append(overlays, c.pending)
 	if !c.interrupted.IsZero() {
-		overlays = append(overlays, batch{Gaps: []gap{makeGap(c.interrupted, time.Now(), !c.policy.Enabled)}})
+		overlays = append(overlays, batch{Gaps: []gap{makeGap(c.interrupted, time.Now(), !c.stopped.IsZero())}})
 	}
 	history, err := c.db.report(ctx, q, overlays...)
 	if err != nil {
@@ -298,7 +305,7 @@ func (c *collector) startLookup(ctx context.Context) {
 		if c.options.Resolve != nil {
 			ids = c.options.Resolve(limit, group)
 		}
-		c.identified <- identified{group, ids}
+		c.identified <- identified{requests: group, result: ids, interrupted: limit.Err() != nil}
 	}()
 }
 
@@ -315,6 +322,9 @@ func (c *collector) applyPolicy(ctx context.Context, now time.Time) {
 		at := now
 		if stop != nil {
 			at = *stop
+		}
+		if !c.interrupted.IsZero() && c.stopped.IsZero() {
+			c.pending.Gaps = append(c.pending.Gaps, makeGap(c.interrupted, at, false))
 		}
 		c.interrupted = at
 		c.stopped = at
@@ -353,7 +363,11 @@ func (c *collector) accept(ctx context.Context, s sample) {
 		if errors.Is(s.err, mihomo.ErrStatisticsTooLarge) {
 			c.sampleError = "Connection snapshot exceeds 1024 MiB"
 		}
-		c.notify(ctx, "history.sample", s.err)
+		if errors.Is(s.err, ErrCoreStopped) {
+			c.sampleError = "Core stopped"
+		} else {
+			c.notify(ctx, "history.sample", s.err)
+		}
 		if c.interrupted.IsZero() {
 			c.interrupted = c.seen
 			if c.interrupted.IsZero() {
@@ -385,7 +399,7 @@ func (c *collector) shutdown(ctx context.Context) {
 	c.workers.Wait()
 	if c.lookupBusy {
 		r := <-c.identified
-		c.a.identities.finish(r.requests, r.result, &c.pending)
+		c.a.identities.finish(r.requests, r.result, r.interrupted, &c.pending)
 	}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
@@ -396,7 +410,7 @@ func (c *collector) shutdown(ctx context.Context) {
 		if c.options.Resolve != nil {
 			result = c.options.Resolve(cleanup, group)
 		}
-		c.a.identities.finish(group, result, &c.pending)
+		c.a.identities.finish(group, result, false, &c.pending)
 	}
 	final, cancelFinal := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancelFinal()
@@ -428,7 +442,7 @@ func (s *Service) Run(ctx context.Context) {
 			c.accept(ctx, data)
 		case r := <-c.identified:
 			c.lookupBusy = false
-			c.a.identities.finish(r.requests, r.result, &c.pending)
+			c.a.identities.finish(r.requests, r.result, r.interrupted, &c.pending)
 			c.startLookup(ctx)
 			if !c.policy.Enabled && !c.lookupBusy {
 				c.flush(ctx, time.Now())

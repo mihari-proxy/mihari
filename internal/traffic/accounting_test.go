@@ -26,7 +26,7 @@ func TestObservation_NewConnectionAcrossMinuteAndSubscriptionSwitch(t *testing.T
 		}
 		sums[k.Subscription] += v.Download
 	}
-	if sums["work"] != 5 || sums["personal"] != 20 || b.Core[now.Truncate(time.Minute).Unix()].Download != 25 {
+	if sums["work"] != 5 || sums["personal"] != 20 || b.Core[now.Truncate(time.Minute).Unix()].Gap || b.Core[now.Truncate(time.Minute).Unix()].Download != 25 {
 		t.Fatalf("wrong attribution: %v %+v", sums, b.Core)
 	}
 }
