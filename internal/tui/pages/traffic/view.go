@@ -46,6 +46,9 @@ func (m *Model) View() string {
 	}
 	top := ui.RenderBorderedSection(m.theme, title, strings.Join(usage, "\n"), m.width-2)
 	page := strings.Join([]string{top, bar, m.ranking(height)}, "\n")
+	if m.detail != nil {
+		return m.overlayDetails(page)
+	}
 	if m.menu != nil {
 		return m.overlayFilterMenu(page, len(usage)+3)
 	}

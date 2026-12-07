@@ -56,6 +56,8 @@ func openHistory(path string) (*history, error) {
  CREATE INDEX IF NOT EXISTS usage_minute ON usage(minute);
  CREATE INDEX IF NOT EXISTS usage_pending ON usage(pending) WHERE pending<>'';
  CREATE TABLE IF NOT EXISTS connection_usage (` + connectionColumns + `);
+ CREATE TABLE IF NOT EXISTS connection_closures (` + closureColumns + `);
+ CREATE INDEX IF NOT EXISTS closure_minute ON connection_closures(minute);
  CREATE INDEX IF NOT EXISTS connection_minute ON connection_usage(minute);
  CREATE INDEX IF NOT EXISTS connection_pending ON connection_usage(pending) WHERE pending<>'';
  CREATE TABLE IF NOT EXISTS counters (` + counterColumns + `);
@@ -190,7 +192,7 @@ func (h *history) prune(ctx context.Context, now time.Time, days int) (resultErr
 	if _, err = tx.ExecContext(ctx, "UPDATE gaps SET lo=? WHERE lo<?", cutoff, cutoff); err != nil {
 		return err
 	}
-	for _, table := range []string{"usage", "counters", "connection_usage"} {
+	for _, table := range []string{"usage", "counters", "connection_usage", "connection_closures"} {
 		if _, err = tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE minute<?", cutoff); err != nil {
 			return err
 		}

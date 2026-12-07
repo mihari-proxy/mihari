@@ -1982,8 +1982,6 @@ func (model Model) View() tea.View {
 		content = status + "\n" + strings.TrimRight(main, "\n") + "\n" + model.theme.Footer.Width(model.width).MaxWidth(model.width).Render(footer)
 		if stats, ok := page.(*trafficpage.Model); ok && stats.Editing() {
 			content = ui.CenterOverlay(model.theme, content, stats.RangeDialog(model.width), model.width, model.height)
-		} else if ok && stats.DetailOpen() {
-			content = stats.OverlayDetails(content, model.width, model.height)
 		}
 	}
 	view := tea.NewView(content)

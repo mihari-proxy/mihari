@@ -1,11 +1,11 @@
 package traffic
 
 import (
-	"net"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
+	"github.com/mihari-proxy/mihari/internal/traffic/usagefmt"
 	"github.com/mihari-proxy/mihari/internal/tui/pages/connections"
 	"github.com/mihari-proxy/mihari/internal/tui/ui"
 )
@@ -68,6 +68,7 @@ func (m *Model) detailKey(msg tea.Msg) tea.Cmd {
 	d := m.detail
 	if d.connection != nil {
 		if d.connection.Update(msg) {
+			m.invalidate()
 			d.connection = nil
 		}
 		return nil
@@ -100,7 +101,8 @@ func (m *Model) detailKey(msg tea.Msg) tea.Cmd {
 		}
 		if d.query.Group == "connection" && d.cursor < len(d.report.Connections) {
 			record := d.report.Connections[d.cursor]
-			d.connection = connections.NewSampledDetail(record.Connection, record.LastObserved)
+			d.connection = connections.NewSampledDetail(record)
+			return m.lookupDetailGeoIP(d.connection)
 		}
 	case "up", "down", "pgup", "pgdown":
 		if d.length() == 0 {
@@ -135,10 +137,10 @@ func (m *Model) detailGroups() []string {
 	return []string{"connection", "process", "program", "node"}
 }
 
-// OverlayDetails draws each open dialog over its dimmed parent.
-func (m *Model) OverlayDetails(background string, width, height int) string {
+// overlayDetails clips both dialog layers to the Stats content pane.
+func (m *Model) overlayDetails(background string) string {
 	d := m.detail
-	w := max(8, min(92, width-4))
+	w := max(8, m.width-2)
 	inner := w - 4
 	tabs := []string{}
 	tab := 0
@@ -153,49 +155,18 @@ func (m *Model) OverlayDetails(background string, width, height int) string {
 		}
 	}
 	lines := []string{
-		ui.TruncateVisible(plain(d.row.Label), inner),
+		m.theme.Title.Render(rankingLabel(m.group, d.row.Label, inner)),
 		m.theme.Muted.Render(ui.TruncateVisible(displayPeriod(d.query), inner)),
-		ui.TruncateVisible("↑ "+ui.FormatBytes(d.row.Upload)+"    ↓ "+ui.FormatBytes(d.row.Download), inner),
+		ui.TruncateVisible(m.theme.Success.Render("↑ "+usagefmt.Amount(uint64(max(0, d.row.Upload))))+"   "+m.theme.Info.Render("↓ "+usagefmt.Amount(uint64(max(0, d.row.Download)))), inner),
 		ui.TruncateVisible(ui.RenderControlStrip(m.theme, tabs, tab, true, "  "), inner),
 	}
-	valueWidth := min(11, max(4, (inner-8)/3))
-	nameWidth := max(1, inner-2*valueWidth-6)
-	format := func(name, up, down string) string {
-		return ui.PadCell(name, nameWidth, ui.AlignLeft) + "  " + ui.PadCell(up, valueWidth, ui.AlignRight) + "  " + ui.PadCell(down, valueWidth, ui.AlignRight)
-	}
-	title := "Destination"
-	if tab > 0 {
-		title = groupNames[d.query.Group]
-	}
-	lines = append(lines, m.theme.Muted.Render("  "+format(title, "Upload", "Download")))
-	visible := max(1, height-12)
+	columns, widths := detailColumns(d.query.Group, inner-2)
+	header, rule := ui.RenderHeaderRow(m.theme, columns, widths, 2, -1, false)
+	lines = append(lines, "  "+header, "  "+rule)
+	visible := max(1, m.height-9)
 	lo, hi := ui.VisibleWindow(d.length(), visible, 0, false, d.cursor)
 	for i := lo; i < hi; i++ {
-		var name string
-		var amount protocol.TrafficBytes
-		if tab > 0 {
-			row := d.report.Rows[i]
-			name, amount = row.Label, row.TrafficBytes
-		} else {
-			v := d.report.Connections[i]
-			meta := v.Connection.Metadata
-			name = meta.Host
-			if name == "" {
-				name = meta.DestinationIP
-			}
-			if name != "" && meta.DestinationPort != "" {
-				name = net.JoinHostPort(name, meta.DestinationPort)
-			}
-			if name == "" {
-				name = v.Connection.ID
-			}
-			amount = v.TrafficBytes
-		}
-		line := ui.FocusPrefix(i == d.cursor) + format(plain(name), ui.FormatBytes(amount.Upload), ui.FormatBytes(amount.Download))
-		if i == d.cursor {
-			line = m.theme.RowFocus.Render(line)
-		}
-		lines = append(lines, line)
+		lines = append(lines, m.detailRow(i, columns, widths))
 	}
 	if d.length() == 0 {
 		message := "No sampled connections in this range"
@@ -217,9 +188,9 @@ func (m *Model) OverlayDetails(background string, width, height int) string {
 	}
 	lines = append(lines, m.theme.Muted.Render(ui.TruncateVisible(position+hints+"  ·  Esc back", inner)))
 	frame := ui.RenderBorderedSectionWithBorder(m.theme, groupNames[m.group]+" details", strings.Join(lines, "\n"), w-2, m.theme.ColorAccent)
-	base := ui.CenterOverlay(m.theme, background, frame, width, height)
+	base := ui.CenterOverlay(m.theme, background, frame, m.width, m.height)
 	if d.connection != nil {
-		base = ui.CenterOverlay(m.theme, base, d.connection.Panel(min(width-4, 88), max(7, height-6)), width, height)
+		base = ui.CenterOverlay(m.theme, base, d.connection.Panel(m.width, m.height), m.width, m.height)
 	}
 	return base
 }

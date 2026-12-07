@@ -36,6 +36,7 @@ type gap struct {
 	Stopped    bool
 }
 type batch struct {
+	Closures    map[string]observedClose
 	Connections map[sampledKey]sampledConnection
 	Gaps        []gap
 	Facts       map[fact]protocol.TrafficBytes
@@ -45,7 +46,7 @@ type batch struct {
 }
 
 func newBatch() batch {
-	return batch{Connections: map[sampledKey]sampledConnection{}, Facts: map[fact]protocol.TrafficBytes{}, Core: map[int64]bucket{}, Resolved: map[string]string{}}
+	return batch{Closures: map[string]observedClose{}, Connections: map[sampledKey]sampledConnection{}, Facts: map[fact]protocol.TrafficBytes{}, Core: map[int64]bucket{}, Resolved: map[string]string{}}
 }
 
 type accounting struct {
@@ -75,17 +76,24 @@ func (a *accounting) observe(now time.Time, scope Scope, s mihomo.Connections, b
 		}
 	}
 	a.identities.observe(scope, s.Connections)
+	elapsed := now.Sub(a.last).Seconds()
 	previous := make(map[string]protocol.TrafficBytes, len(s.Connections))
 	for _, c := range s.Connections {
 		v := protocol.TrafficBytes{Upload: c.Upload, Download: c.Download}
 		previous[c.ID] = v
 		before, ok := a.previous[c.ID]
-		var delta protocol.TrafficBytes
+		var delta, rate protocol.TrafficBytes
+		rateObserved := false
 		if ok && continuous {
 			if v.Upload < before.Upload || v.Download < before.Download {
 				observed.Gap = true
 			} else {
 				delta = protocol.TrafficBytes{Upload: v.Upload - before.Upload, Download: v.Download - before.Download}
+				if elapsed > 0 {
+					rateObserved = true
+					rate.Upload = sampledByteRate(delta.Upload, elapsed)
+					rate.Download = sampledByteRate(delta.Download, elapsed)
+				}
 			}
 		} else if (continuous || freshCore) && !c.Start.IsZero() && !c.Start.Before(a.last) && !c.Start.After(now) {
 			delta = v
@@ -103,6 +111,8 @@ func (a *accounting) observe(now time.Time, scope Scope, s mihomo.Connections, b
 		sample := b.Connections[rk]
 		sample.last = now
 		sample.connection = c
+		sample.rateObserved = rateObserved
+		sample.rate = rate
 		sample.Upload += delta.Upload
 		sample.Download += delta.Download
 		b.Connections[rk] = sample
@@ -113,6 +123,13 @@ func (a *accounting) observe(now time.Time, scope Scope, s mihomo.Connections, b
 		total.Upload += delta.Upload
 		total.Download += delta.Download
 		b.Facts[k] = total
+	}
+	if continuous && now.After(a.last) {
+		for id := range a.previous {
+			if _, present := previous[id]; !present {
+				b.Closures[connectionKey(scope, id)] = observedClose{minute: a.last.Truncate(time.Minute).Unix(), at: now}
+			}
+		}
 	}
 	b.Core[minute] = observed
 	b.Seen = now

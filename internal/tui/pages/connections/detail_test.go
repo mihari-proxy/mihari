@@ -255,3 +255,32 @@ func TestModel_DetailIgnoresOtherConnectionGeoIP(t *testing.T) {
 		t.Fatal("current connection lookup was not applied")
 	}
 }
+
+func TestSampledTrafficDistinguishesMissingAndMeasuredZeroRate(t *testing.T) {
+	c := detailFixture()
+	c.Upload = 1 << 50
+	c.UploadSpeed = 0
+	c.DownloadSpeed = 1024
+	for _, known := range []bool{false, true} {
+		d := NewSampledDetail(protocol.TrafficConnection{Connection: c, RateObserved: known})
+		s := stripConnANSI(d.trafficView(84))
+		if !strings.Contains(s, "Last rate") || !strings.Contains(s, "1.0 PiB") || strings.Contains(s, "0 B/s") != known || strings.Contains(s, "1.0 KiB/s") != known {
+			t.Fatal(s)
+		}
+	}
+}
+
+func TestSampledDetailIdentifiesObservedClosure(t *testing.T) {
+	c := detailFixture()
+	last := c.Start.Add(time.Minute)
+	for _, closed := range []bool{false, true} {
+		if closed {
+			c.ClosedAt = last.Add(time.Second)
+		}
+		d := NewSampledDetail(protocol.TrafficConnection{Connection: c, LastObserved: last})
+		view := stripConnANSI(d.Panel(100, 80))
+		if !strings.Contains(view, "Last observed") || strings.Contains(view, "○ Closed") != closed || strings.Contains(view, "Closed observed") != closed || strings.Contains(view, "● Active") {
+			t.Fatalf("closed=%v:\n%s", closed, view)
+		}
+	}
+}

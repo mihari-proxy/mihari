@@ -58,6 +58,8 @@ type TrafficRow struct {
 type TrafficConnection struct {
 	Connection   Connection `json:"connection"`
 	LastObserved time.Time  `json:"last_observed"`
+	// RateObserved distinguishes a measured zero transfer rate from missing consecutive observations.
+	RateObserved bool `json:"rate_observed,omitempty"`
 	TrafficBytes
 }
 

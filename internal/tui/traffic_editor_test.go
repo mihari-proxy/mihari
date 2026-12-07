@@ -117,16 +117,44 @@ func TestStatsKeyboardOpensGrayscaleDetailsAndRestoresRanking(t *testing.T) {
 	for range 7 {
 		deliver(tea.KeyPressMsg{Code: tea.KeyTab})
 	}
+	parent := strings.Split(m.View().Content, "\n")
 	open := deliver(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if open == nil || !p.DetailOpen() {
 		t.Fatal("Enter did not open ranking details")
 	}
 	deliver(open())
 	first := m.View().Content
-	if !strings.Contains(strings.Split(first, "\n")[0], "38;5;245") || !strings.Contains(ansi.Strip(first), "Program details") {
+	verifyShell := func(view string) {
+		lines := strings.Split(view, "\n")
+		if lines[0] != parent[0] {
+			t.Fatal("dialog styled status bar")
+		}
+		railWidth := calculateLayout(m.width, m.height).RailWidth
+		// Keep the original escape codes that paint the rail, excluding codes
+		// from the right-hand pane that ansi.Cut appends after its final cell.
+		railPrefix := func(line string) string {
+			for i := range line {
+				if ansi.StringWidth(line[:i]) >= railWidth {
+					return line[:i]
+				}
+			}
+			return line
+		}
+		for y := 1; y < len(lines)-1; y++ {
+			if railPrefix(lines[y]) != railPrefix(parent[y]) {
+				t.Fatalf("dialog changed rail on row %d", y)
+			}
+		}
+		if strings.Contains(lines[len(lines)-1], "38;5;245") && !strings.Contains(parent[len(parent)-1], "38;5;245") {
+			t.Fatal("dialog dimmed footer")
+		}
+	}
+	verifyShell(first)
+	if !strings.Contains(ansi.Strip(first), "Program details") {
 		t.Fatal(ansi.Strip(first))
 	}
 	deliver(tea.KeyPressMsg{Code: tea.KeyEnter})
+	verifyShell(m.View().Content)
 	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Last observed") || !strings.Contains(view, ui.ConnectionDetailsTitle) {
 		t.Fatal(view)
 	}

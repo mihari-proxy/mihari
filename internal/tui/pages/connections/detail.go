@@ -15,17 +15,18 @@ import (
 
 // Detail presents one observed connection without changing its runtime state.
 type Detail struct {
-	connection protocol.Connection
-	sampled    bool
-	observed   time.Time
-	closed     bool
-	paused     bool
-	scroll     int
-	width      int
-	height     int
-	geoIP      []protocol.GeoIPRecord
-	geoIPReady bool
-	geoIPErr   error
+	connection   protocol.Connection
+	sampled      bool
+	rateObserved bool
+	observed     time.Time
+	closed       bool
+	paused       bool
+	scroll       int
+	width        int
+	height       int
+	geoIP        []protocol.GeoIPRecord
+	geoIPReady   bool
+	geoIPErr     error
 }
 
 // NewDetail retains a copy of the connection for the detail view.
@@ -34,8 +35,8 @@ func NewDetail(connection protocol.Connection, closed bool) *Detail {
 }
 
 // NewSampledDetail captures the last recorded observation for historical inspection.
-func NewSampledDetail(c protocol.Connection, at time.Time) *Detail {
-	d := NewDetail(c, false)
+func NewSampledDetail(record protocol.TrafficConnection) *Detail {
+	d := NewDetail(record.Connection, !record.Connection.ClosedAt.IsZero())
 	// Connection metadata is displayed as terminal text, including provider-controlled names.
 	m := &d.connection.Metadata
 	for _, field := range []*string{&d.connection.ID, &d.connection.Rule, &d.connection.RulePay, &m.Process, &m.ProcessPath, &m.Host, &m.SniffHost, &m.SourceIP, &m.SourcePort, &m.DestinationIP, &m.DestinationPort, &m.RemoteDestination, &m.Network, &m.Type, &m.InboundName, &m.InboundUser} {
@@ -44,9 +45,9 @@ func NewSampledDetail(c protocol.Connection, at time.Time) *Detail {
 	for i, v := range d.connection.Chains {
 		d.connection.Chains[i] = diagnostics.EscapeTerminal(v)
 	}
-	d.observed = at
+	d.observed = record.LastObserved
+	d.rateObserved = record.RateObserved
 	d.sampled = true
-	d.geoIPReady = true
 	return d
 }
 
@@ -109,7 +110,12 @@ func (d *Detail) layout() detailLayout {
 		state = theme.Muted.Render("○ " + ui.ConnectionsClosedLabel)
 	}
 	if d.sampled {
-		state = theme.Info.Render("Last observed · " + detailTime(d.observed))
+		observed := theme.Info.Render("Last observed · " + detailTime(d.observed))
+		if d.closed {
+			state += "  ·  " + observed
+		} else {
+			state = observed
+		}
 	}
 	if d.paused {
 		state += theme.Warning.Render(" · Paused")

@@ -67,6 +67,17 @@ func TestConnectionHistory_ObservationOverlayAndRepair(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertDetail(r, 20, 120, at.Add(time.Second))
+	if r.Connections[0].Connection.DownloadSpeed != 20 {
+		t.Fatalf("download rate = %d, want 20 B/s", r.Connections[0].Connection.DownloadSpeed)
+	}
+	// A snapshot written by a daemon without rate support is a plain Connection.
+	if _, err := h.db.Exec("UPDATE connection_usage SET snapshot=?", `{"id":"conn","upload":0,"download":120,"metadata":{"host":"site.example"}}`); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := h.report(t.Context(), q, pending)
+	if err != nil || len(legacy.Connections) != 1 || legacy.Connections[0].RateObserved || legacy.Connections[0].Connection.Metadata.Host != "site.example" {
+		t.Fatalf("legacy snapshot: %+v, %v", legacy, err)
+	}
 	q.To = last
 	if err := h.save(t.Context(), "second", pending, last); err != nil {
 		t.Fatal(err)
@@ -148,5 +159,162 @@ func TestConnectionHistory_LegacyAggregatesAndPagedConnectionScope(t *testing.T)
 		if err != nil || r.Count != v.count || len(r.Connections) != 1 || r.Connections[0].Connection.ID != v.want || r.Filtered.Download != v.sum {
 			t.Fatalf("LAN %t page %d: %+v, %v", v.includeLAN, v.offset, r, err)
 		}
+	}
+}
+
+func TestConnectionHistory_RateUsesConsecutiveSamples(t *testing.T) {
+	h, err := openHistory(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := h.db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	at := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	scope := Scope{PID: 1, Started: at}
+	var a accounting
+	for _, tc := range []struct {
+		name             string
+		elapsed          time.Duration
+		core             int
+		id               string
+		up, down         int64
+		known            bool
+		upRate, downRate int64
+	}{
+		{"baseline", 0, 1, "one", 10, 20, false, 0, 0},
+		{"irregular interval", 2500 * time.Millisecond, 1, "one", 25, 25, true, 6, 2},
+		{"idle", time.Second, 1, "one", 25, 25, true, 0, 0},
+		{"same timestamp", 0, 1, "one", 30, 30, false, 0, 0},
+		{"counter rollback", time.Second, 1, "one", 28, 35, false, 0, 0},
+		{"new connection", time.Second, 1, "two", 1, 1, false, 0, 0},
+		{"restarted core", time.Second, 2, "two", 8, 8, false, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			at = at.Add(tc.elapsed)
+			scope.PID = tc.core
+			c := mihomo.Connection{ID: tc.id, Start: scope.Started, Upload: tc.up, Download: tc.down, Metadata: mihomo.ConnectionMetadata{SourceIP: "127.0.0.1"}}
+			b := newBatch()
+			a.observe(at, scope, mihomo.Connections{UploadTotal: 500, DownloadTotal: 500, Connections: []mihomo.Connection{c}}, &b)
+			r, err := h.report(t.Context(), protocol.TrafficQuery{Group: "connection", Outbound: "all", Sort: "total", From: at, To: at}, b)
+			if err != nil || len(r.Connections) != 1 {
+				t.Fatalf("report %+v, %v", r, err)
+			}
+			item := r.Connections[0]
+			if item.RateObserved != tc.known || item.Connection.UploadSpeed != tc.upRate || item.Connection.DownloadSpeed != tc.downRate {
+				t.Fatalf("known %t, up %d, down %d", item.RateObserved, item.Connection.UploadSpeed, item.Connection.DownloadSpeed)
+			}
+		})
+	}
+}
+
+func TestConnectionHistory_NameSortUsesLatestDisplayedDestination(t *testing.T) {
+	h, err := openHistory(filepath.Join(t.TempDir(), "traffic.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := h.db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	at := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	scope := Scope{PID: 1, Started: at}
+	var a accounting
+	snap := mihomo.Connections{}
+	for _, d := range []struct{ id, host, ip, port string }{
+		{"b", "0.example", "10.0.0.1", "80"}, {"d", "a.example", "", "80"}, {"c", "a.example", "", "443"}, {"a", "", "2001:db8::1", "443"}, {"fallback", "", "", "22"},
+	} {
+		snap.Connections = append(snap.Connections, mihomo.Connection{ID: d.id, Start: at, Metadata: mihomo.ConnectionMetadata{SourceIP: "127.0.0.1", Host: d.host, DestinationIP: d.ip, DestinationPort: d.port}})
+	}
+	b := newBatch()
+	a.observe(at, scope, snap, &b)
+	snap.Connections[0].Metadata.Host = "g.example"
+	a.observe(at.Add(time.Minute), scope, snap, &b)
+	q := protocol.TrafficQuery{Group: "connection", Outbound: "all", Sort: "name", Ascending: true, From: at, To: at.Add(time.Minute), Limit: 2, Offset: 2}
+	r, err := h.report(t.Context(), q, b)
+	if err != nil || r.Count != 5 || len(r.Connections) != 2 || r.Connections[0].Connection.ID != "d" || r.Connections[1].Connection.ID != "fallback" {
+		t.Fatalf("page %+v, %v", r, err)
+	}
+}
+
+func TestConnectionHistory_CloseOnlyObservedAcrossContinuousSnapshots(t *testing.T) {
+	at := time.Date(2026, 12, 7, 23, 59, 59, 0, time.UTC)
+	end := at.Add(2 * time.Second)
+	for _, tc := range []struct {
+		name                          string
+		restart, interrupt, regressed bool
+		want                          time.Time
+	}{
+		{"disappeared", false, false, false, end}, {"stopped or failed snapshot", false, true, false, time.Time{}}, {"core restarted", true, false, false, time.Time{}}, {"core counters reset", false, false, true, time.Time{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, err := openHistory(filepath.Join(t.TempDir(), "traffic.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := h.db.Close(); err != nil {
+					t.Error(err)
+				}
+			})
+			var a accounting
+			scope := Scope{PID: 7, Started: at}
+			live := newBatch()
+			c := mihomo.Connection{ID: "observed", Upload: 100, Metadata: mihomo.ConnectionMetadata{SourceIP: "127.0.0.1"}}
+			a.observe(at, scope, mihomo.Connections{UploadTotal: 100, Connections: []mihomo.Connection{c}}, &live)
+			if err := h.save(t.Context(), "live", live, at); err != nil {
+				t.Fatal(err)
+			}
+			if tc.restart {
+				scope.PID++
+			}
+			if tc.interrupt {
+				a.last = time.Time{}
+				a.previous = nil
+			}
+			total := int64(100)
+			if tc.regressed {
+				total = 1
+			}
+			closed := newBatch()
+			a.observe(end, scope, mihomo.Connections{UploadTotal: total}, &closed)
+			check := func(until, want time.Time, b ...batch) {
+				t.Helper()
+				q := protocol.TrafficQuery{Group: "connection", Outbound: "all", Sort: "total", From: at, To: until}
+				r, err := h.report(t.Context(), q, b...)
+				if err != nil || len(r.Connections) != 1 {
+					t.Fatalf("report: %+v, %v", r, err)
+				}
+				item := r.Connections[0]
+				if !item.Connection.ClosedAt.Equal(want) || !item.LastObserved.Equal(at) || item.Connection.Upload != 100 {
+					t.Fatalf("connection %+v, want close %v", item, want)
+				}
+			}
+			check(at, time.Time{}, closed)
+			check(end, tc.want, closed)
+			if err := h.save(t.Context(), "close", closed, end); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.save(t.Context(), "close", closed, end); err != nil {
+				t.Fatal(err)
+			}
+			check(at, time.Time{})
+			check(end, tc.want)
+			closed.discardBefore(end.Truncate(time.Minute).Unix())
+			if len(closed.Closures) != 0 {
+				t.Fatal("expired preview contains closure")
+			}
+			if err := h.prune(t.Context(), end, 1); err != nil {
+				t.Fatal(err)
+			}
+			var retained int
+			if err := h.db.QueryRow("SELECT COUNT(*) FROM connection_closures").Scan(&retained); err != nil || retained != 0 {
+				t.Fatalf("retained %d closures: %v", retained, err)
+			}
+
+		})
 	}
 }

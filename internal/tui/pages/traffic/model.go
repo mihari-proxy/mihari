@@ -149,6 +149,9 @@ func (m *Model) HelpMode() string {
 		if m.detail.connection != nil {
 			return ui.ModeDetail
 		}
+		if m.detail.query.Group != "connection" || m.detail.length() == 0 {
+			return ui.ModeTrafficBreakdown
+		}
 		return ui.ModeTrafficDetail
 	}
 	if m.MenuOpen() {
@@ -263,6 +266,12 @@ func (m *Model) query(q protocol.TrafficQuery) tea.Cmd {
 }
 func (m *Model) Update(msg tea.Msg) (ui.Page, tea.Cmd) {
 	switch v := msg.(type) {
+	case detailGeoIPResult:
+		if v.generation == m.generation && m.detail != nil && m.detail.connection != nil {
+			m.detail.connection.SetGeoIP(v.records, v.err)
+			m.cancel = nil
+		}
+		return m, nil
 	case response:
 		if !m.active || v.generation != m.generation {
 			return m, nil

@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
+	"github.com/mihari-proxy/mihari/internal/tui/pages/connections"
 	"github.com/mihari-proxy/mihari/internal/tui/ui"
 )
 
@@ -27,7 +28,7 @@ func TestSampledConnectionOverlayRestoresEachParent(t *testing.T) {
 			response.report.Count = 1
 			response.report.Connections = []protocol.TrafficConnection{{LastObserved: at, Connection: protocol.Connection{ID: "connection-1", Download: 8192, Metadata: protocol.ConnectionMetadata{Host: "test.example", DestinationPort: "443"}}, TrafficBytes: protocol.TrafficBytes{Download: 2048}}}
 			m.Update(response)
-			overlay := func() string { return ansi.Strip(m.OverlayDetails(m.View(), 100, 30)) }
+			overlay := func() string { return ansi.Strip(m.View()) }
 			if got := overlay(); !strings.Contains(got, "test.example:443") || !strings.Contains(got, "2.0 KiB") || !strings.Contains(got, groupNames[group]+" details") {
 				t.Fatal(got)
 			}
@@ -88,5 +89,63 @@ func TestDetailPagingIgnoresEarlierTabAndOwner(t *testing.T) {
 	m.Update(pending)
 	if m.DetailOpen() || m.HelpMode() == ui.ModeDetail {
 		t.Fatal("old detail survived new owner")
+	}
+}
+
+func TestHistoricalDetailSharesConnsPaneGeometry(t *testing.T) {
+	m := New(nil, nil)
+	m.SetSize(116, 54)
+	record := protocol.Connection{ID: "browser-connection", Upload: 123, Metadata: protocol.ConnectionMetadata{Host: "same.example", Process: "browser", ProcessPath: "/bin/browser"}, Chains: []string{"Tokyo"}, Rule: "MATCH"}
+	m.detail = &rankDetail{query: protocol.TrafficQuery{Group: "connection"}, report: protocol.TrafficReport{Count: 1, Connections: []protocol.TrafficConnection{{Connection: record}}}}
+
+	first := ansi.Strip(m.overlayDetails(""))
+	for _, want := range []string{"browser", "Tokyo", "same.example"} {
+		if !strings.Contains(first, want) {
+			t.Errorf("first level missing %q", want)
+		}
+	}
+	m.detail.connection = connections.NewSampledDetail(protocol.TrafficConnection{Connection: record})
+	frame := ansi.Strip(m.overlayDetails(""))
+	for _, label := range []string{"APPLICATION", "ROUTING", "OUTBOUND", "DESTINATION", "Connection ID", "browser-connection"} {
+		if !strings.Contains(frame, label) {
+			t.Errorf("missing %s", label)
+		}
+	}
+	// Center the same frame inside the padded content pane as the Conns page.
+	live := ansi.Strip(connections.NewDetail(record, false).View(m.width, m.height))
+	for _, s := range strings.Split(live, "\n") {
+		if strings.Contains(s, ui.ConnectionDetailsTitle) {
+			for _, l := range strings.Split(frame, "\n") {
+				if strings.Contains(l, ui.ConnectionDetailsTitle) {
+					if strings.Index(l, "╭") != strings.Index(s, "╭") || ui.VisibleWidth(strings.Split(strings.Split(l, "╭")[1], "╮")[0]) != ui.VisibleWidth(strings.Split(strings.Split(s, "╭")[1], "╮")[0]) {
+						t.Errorf("geometry mismatch:\n%s\n%s", s, l)
+					}
+					return
+				}
+			}
+		}
+	}
+	t.Fatal("no connection detail header")
+}
+
+func TestDetailHintsMatchAvailableActionsAndUsagePrecision(t *testing.T) {
+	m := New(nil, nil)
+	m.SetSize(110, 30)
+	m.detail = &rankDetail{query: protocol.TrafficQuery{Group: "process"}, report: protocol.TrafficReport{Rows: []protocol.TrafficRow{{TrafficBytes: protocol.TrafficBytes{Download: 1 << 50}}}}}
+	help := func() string { return ui.RenderHelp(ui.PageTraffic, m.HelpMode()) }
+	if strings.Contains(m.FooterHints(), "Enter inspect") || strings.Contains(help(), "inspect a sampled connection") {
+		t.Fatal("unavailable inspect advertised")
+	}
+	if got := ansi.Strip(m.overlayDetails("")); !strings.Contains(got, "1.0 PiB") {
+		t.Fatal(got)
+	}
+	m.detail.query.Group = "connection"
+	m.detail.report.Connections = []protocol.TrafficConnection{{}}
+	if !strings.Contains(m.FooterHints(), "Enter inspect") || !strings.Contains(help(), "inspect a sampled connection") {
+		t.Fatal("missing available action")
+	}
+	m.detail.connection = connections.NewSampledDetail(protocol.TrafficConnection{})
+	if !strings.Contains(m.FooterHints(), "↑/↓ scroll") || !strings.Contains(help(), "scroll") {
+		t.Fatal("missing scrolling hint")
 	}
 }

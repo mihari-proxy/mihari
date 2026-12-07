@@ -3,8 +3,6 @@ package mihomo
 import (
 	"encoding/json"
 	"time"
-
-	"github.com/mihari-proxy/mihari/internal/control/protocol"
 )
 
 type Version struct {
@@ -39,22 +37,6 @@ type Connection struct {
 	Rule           string             `json:"rule,omitempty"`
 	RulePay        string             `json:"rulePayload,omitempty"`
 	Metadata       ConnectionMetadata `json:"metadata,omitempty"`
-}
-
-// ControlConnection projects a sampled or live connection into the local control API.
-func (c Connection) ControlConnection() protocol.Connection {
-	return protocol.Connection{
-		ID: c.ID, Start: c.Start, Upload: c.Upload, Download: c.Download,
-		Chains: append([]string(nil), c.Chains...), Rule: c.Rule, RulePay: c.RulePay,
-		Metadata: protocol.ConnectionMetadata{
-			Network: c.Metadata.Network, Type: c.Metadata.Type, SourceIP: c.Metadata.SourceIP,
-			DestinationIP: c.Metadata.DestinationIP, SourcePort: c.Metadata.SourcePort,
-			DestinationPort: c.Metadata.DestinationPort, Host: c.Metadata.Host,
-			Process: c.Metadata.Process, ProcessPath: c.Metadata.ProcessPath,
-			InboundName: c.Metadata.InboundName, InboundUser: c.Metadata.InboundUser,
-			SniffHost: c.Metadata.SniffHost, RemoteDestination: c.Metadata.RemoteDestination,
-		},
-	}
 }
 
 type ConnectionMetadata struct {

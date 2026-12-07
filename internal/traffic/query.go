@@ -101,7 +101,7 @@ func (h *history) report(ctx context.Context, q protocol.TrafficQuery, overlays 
 		return out, err
 	}
 	if q.Group == "connection" {
-		if _, err = tx.ExecContext(ctx, "CREATE TEMP TABLE preview_connections ("+connectionColumns+")"); err != nil {
+		if _, err = tx.ExecContext(ctx, "CREATE TEMP TABLE preview_connections ("+connectionColumns+"); CREATE TEMP TABLE preview_closures ("+closureColumns+")"); err != nil {
 			return out, err
 		}
 	}

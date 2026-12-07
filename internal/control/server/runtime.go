@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/mihari-proxy/mihari/internal/connection"
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
 	"github.com/mihari-proxy/mihari/internal/core"
 	"github.com/mihari-proxy/mihari/internal/diagnostics"
@@ -367,8 +368,8 @@ func (s *Server) connections(writer http.ResponseWriter, request *http.Request) 
 
 func connectionListDTO(upstream mihomo.Connections) protocol.ConnectionList {
 	connections := make([]protocol.Connection, 0, len(upstream.Connections))
-	for _, connection := range upstream.Connections {
-		connections = append(connections, connection.ControlConnection())
+	for _, c := range upstream.Connections {
+		connections = append(connections, connection.Observe(c).ControlConnection())
 	}
 	return protocol.ConnectionList{
 		Schema: "mihari/v1", DownloadTotal: upstream.DownloadTotal, UploadTotal: upstream.UploadTotal, Connections: connections,
