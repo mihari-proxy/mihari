@@ -20,7 +20,7 @@ const (
 const (
 	// ModeTrafficRange identifies the custom date editor on the Stats page.
 	ModeTrafficRange = "traffic-range"
-	// ModeSearch is the in-page filter field on Connections, Rules, and Logs.
+	// ModeSearch is the in-page filter field on searchable pages.
 	ModeSearch    = "search"
 	ModeDetail    = "detail"
 	ModeColumns   = "columns"
@@ -99,6 +99,8 @@ func Catalog() []KeyBinding {
 		{Keys: []string{"up", "down", "left", "right"}, Display: "↑/↓/←/→", Label: "move; at a group header, → focuses Locate and ← returns to the header", Scope: ScopePage, Page: PageProxies},
 		{Keys: []string{"pgup", "pgdown"}, Display: "PgUp/PgDn", Label: "page through groups and node cards", Scope: ScopePage, Page: PageProxies},
 
+		{Keys: []string{"/"}, Display: "/", Label: "search the ranking from page content", Footer: "/ search · Ctrl+F", Scope: ScopePage, Page: PageTraffic},
+		{Keys: []string{"ctrl+f"}, Display: "Ctrl+F", Label: "focus search from the rail or page content", Scope: ScopePage, Page: PageTraffic},
 		{Keys: []string{"up", "down", "tab", "shift+tab"}, Display: "↑/↓ · Tab", Label: "select a control, column header or data row", Scope: ScopePage, Page: PageTraffic},
 		{Keys: []string{"left", "right", "enter", "space"}, Display: "←/→ · Enter/Space", Label: "cycle a control; press Enter to sort or inspect a row", Footer: "Enter inspect/sort", Scope: ScopePage, Page: PageTraffic},
 		{Keys: []string{"tab", "shift+tab", "up", "down"}, Display: "Tab/↑/↓", Label: "switch date field", Footer: "Tab field", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficRange},

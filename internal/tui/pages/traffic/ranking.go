@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
+	"github.com/mihari-proxy/mihari/internal/traffic/usagefmt"
 	"github.com/mihari-proxy/mihari/internal/tui/ui"
 )
 
@@ -58,7 +59,12 @@ func (m *Model) ranking(height int) string {
 	}
 	if len(m.report.Rows) == 0 {
 		empty := "No matching usage"
-		if !m.loaded {
+		switch {
+		case m.rankingPending && m.err != "":
+			empty = "Search unavailable"
+		case m.rankingPending:
+			empty = "Searching…"
+		case !m.loaded:
 			empty = "—"
 		}
 		lines = append(lines, m.theme.Muted.Render(empty))
@@ -72,7 +78,10 @@ func (m *Model) ranking(height int) string {
 		}
 		return strings.Join(lines[:min(len(lines), height)], "\n")
 	}
-	title := fmt.Sprintf("%s · %d", rankingTitles[m.group], m.report.Count)
+	title := rankingTitles[m.group]
+	if !m.rankingPending {
+		title = fmt.Sprintf("%s · %d", title, m.report.Count)
+	}
 	// An empty-state message occupies a row just like an item.
 	// Pad once with blank lines; the shared section paints the side borders.
 	body := strings.Join(lines, "\n") + strings.Repeat("\n", max(0, capacity-max(1, end-start)))
@@ -81,7 +90,11 @@ func (m *Model) ranking(height int) string {
 		return list
 	}
 	onRow := m.focus == focusRows && m.row >= 0 && m.row < len(m.report.Rows)
-	indicator := m.theme.Muted.Render(ui.FormatPositionIndicator(onRow, m.offset+m.row+1, m.report.Count))
+	position := "—"
+	if !m.rankingPending {
+		position = ui.FormatPositionIndicator(onRow, m.offset+m.row+1, m.report.Count)
+	}
+	indicator := m.theme.Muted.Render(position)
 	return list + "\n" + ui.PadCell(indicator, m.width-2, ui.AlignRight)
 }
 
@@ -126,30 +139,15 @@ func (m *Model) rankingRow(r protocol.TrafficRow, widths []int, gap int, selecte
 	upload, download := uint64(max(0, r.Upload)), uint64(max(0, r.Download))
 	cells := []string{
 		ui.PadCell(label, widths[0], ui.AlignLeft),
-		m.theme.Success.Render(ui.PadCell(rankingAmount(upload), widths[1], ui.AlignRight)),
-		m.theme.Info.Render(ui.PadCell(rankingAmount(download), widths[2], ui.AlignRight)),
-		ui.PadCell(rankingAmount(upload+download), widths[3], ui.AlignRight),
+		m.theme.Success.Render(ui.PadCell(usagefmt.Amount(upload), widths[1], ui.AlignRight)),
+		m.theme.Info.Render(ui.PadCell(usagefmt.Amount(download), widths[2], ui.AlignRight)),
+		ui.PadCell(usagefmt.Amount(upload+download), widths[3], ui.AlignRight),
 	}
 	line := ui.FocusPrefix(selected) + ui.JoinCells(cells, gap)
 	if selected && m.focused {
 		return ui.ApplyFocusStyle(line, m.theme.RowFocus)
 	}
 	return line
-}
-
-// The two non-negative signed counters fit in uint64 when added. Use higher
-// IEC units for long histories so the value and unit fit in the same cell.
-func rankingAmount(bytes uint64) string {
-	const pib = 1 << 50
-	const eib = 1 << 60
-	switch {
-	case bytes >= eib:
-		return fmt.Sprintf("%.1f EiB", float64(bytes)/eib)
-	case bytes >= pib:
-		return fmt.Sprintf("%.1f PiB", float64(bytes)/pib)
-	default:
-		return ui.FormatBytes(int64(bytes))
-	}
 }
 
 func rankingLabel(group, raw string, width int) string {

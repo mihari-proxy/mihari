@@ -389,7 +389,7 @@ func (model *Model) syncSystemNetworkStatus() {
 // Update routes shell, modal and page events while retaining ownership of asynchronous results.
 func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 	oldTraffic, _ := model.pages[model.active].(*trafficpage.Model)
-	editingTraffic := oldTraffic != nil && oldTraffic.Editing()
+	editingTraffic := oldTraffic != nil && oldTraffic.HelpMode() != ""
 	next, command := model.update(message)
 	updated := next.(Model)
 	updated.updateSnapshotDemand(model)
@@ -397,7 +397,7 @@ func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := page.SetActive(updated.active == ui.PageTraffic && !updated.quitting && !updated.reconnecting); cmd != nil {
 			command = tea.Batch(command, cmd)
 		}
-		if editingTraffic && !page.Editing() && updated.inputMode == ui.InputText {
+		if editingTraffic && page.HelpMode() == "" && updated.inputMode == ui.InputText {
 			updated.inputMode = ui.InputNavigation
 		}
 	}
@@ -1541,7 +1541,7 @@ func (model Model) dispatchPageTo(id ui.PageID, message tea.Msg) (tea.Model, tea
 	model.pages[id] = updated
 	if id == ui.PageTraffic && model.active == id {
 		model.inputMode = ui.InputNavigation
-		if p, ok := updated.(*trafficpage.Model); ok && p.Editing() {
+		if p, ok := updated.(*trafficpage.Model); ok && p.HelpMode() != "" {
 			model.inputMode = ui.InputText
 		}
 	}

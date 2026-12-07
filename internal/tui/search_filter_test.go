@@ -14,7 +14,7 @@ import (
 )
 
 func TestSearchShortcut_FromRailAndContentSynchronizesTextMode(t *testing.T) {
-	for _, page := range []ui.PageID{ui.PageConnections, ui.PageRules, ui.PageLogs} {
+	for _, page := range []ui.PageID{ui.PageConnections, ui.PageTraffic, ui.PageRules, ui.PageLogs} {
 		for _, area := range []ui.FocusArea{ui.FocusRail, ui.FocusContent} {
 			t.Run(fmt.Sprintf("%s/%d", page, area), func(t *testing.T) {
 				m := goldenModel(t, page, 100, 28)
@@ -145,5 +145,21 @@ func TestLogsLevelDialog_TooSmallCannotApplyHiddenSelection(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	if page.HasLevelDialog() {
 		t.Fatal("hidden dialog cannot be dismissed")
+	}
+}
+
+func TestStatsSearchKeepsTypingUntilLeavingField(t *testing.T) {
+	m := goldenModel(t, ui.PageTraffic, 100, 28)
+	send := func(key tea.KeyPressMsg) { next, _ := m.Update(key); m = next.(Model) }
+	send(tea.KeyPressMsg{Code: '/', Text: "/"})
+	for _, k := range "q?12" {
+		send(tea.KeyPressMsg{Code: k, Text: string(k)})
+	}
+	if m.active != ui.PageTraffic || m.modal != nil || m.quitting || m.inputMode != ui.InputText || !strings.Contains(ansi.Strip(m.View().Content), "q?12") {
+		t.Fatal("Stats key handling escaped search")
+	}
+	send(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.inputMode != ui.InputNavigation || !strings.Contains(ansi.Strip(m.View().Content), "q?12") {
+		t.Fatal("Esc failed to retain the search and restore navigation")
 	}
 }

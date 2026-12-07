@@ -94,12 +94,12 @@ func TestStatsFillsAvailableRowsInWideTerminal(t *testing.T) {
 	m.SetSize(104, 30)
 	m.loaded = true
 	m.report.Count = 100
-	for i := range m.pageLimit() {
+	for i := range 100 {
 		m.report.Rows = append(m.report.Rows, protocol.TrafficRow{Label: fmt.Sprintf("program-%d", i)})
 	}
 	view := ansi.Strip(m.View())
 	lines := strings.Split(view, "\n")
-	if len(lines) != 30 || !strings.Contains(lines[len(lines)-3], "program-") {
+	if visible := strings.Count(view, "program-"); len(lines) != 30 || visible != m.pageLimit() || !strings.Contains(lines[len(lines)-3], "program-") {
 		t.Fatalf("ranking leaves unused terminal rows (%d/30):\n%s", len(lines), view)
 	}
 }
@@ -122,7 +122,7 @@ func TestStatsThreeFramesKeepFiltersSmallAndListLargest(t *testing.T) {
 			}
 		}
 	}
-	if len(tops) != 3 || !strings.Contains(lines[tops[0]], "Usage") || !strings.Contains(lines[tops[1]], "Filters") || !strings.Contains(lines[tops[2]], "Programs") || tops[2]-tops[1] != 3 || len(lines) != 30 || !strings.Contains(lines[29], "1/1") {
+	if len(tops) != 3 || !strings.Contains(lines[tops[0]], "Usage") || !strings.Contains(lines[tops[1]], "Filters") || !strings.Contains(lines[tops[2]], "Programs") || tops[2]-tops[1] != 4 || len(lines) != 30 || !strings.Contains(lines[29], "1/1") {
 		t.Fatal(frame)
 	}
 }

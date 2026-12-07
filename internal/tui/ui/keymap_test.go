@@ -241,7 +241,7 @@ func TestCatalog_KeysAppearInHandlerSource(t *testing.T) {
 		case b.Page == PageConnections:
 			return []string{filepath.Join(tuiDir, "pages", "connections", "model.go")}
 		case b.Page == PageTraffic:
-			return []string{filepath.Join(tuiDir, "pages", "traffic", "model.go")}
+			return []string{filepath.Join(tuiDir, "pages", "traffic", "model.go"), filepath.Join(tuiDir, "pages", "traffic", "search.go")}
 		case b.Page == PageRules:
 			return []string{filepath.Join(tuiDir, "pages", "rules", "model.go"), filepath.Join(tuiDir, "pages", "rules", "detail.go")}
 		case b.Page == PageLogs:

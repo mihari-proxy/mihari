@@ -40,7 +40,7 @@ func TestRankingKeyboardAndDrill(t *testing.T) {
 			_, _ = m.Update(cmd())
 		}
 	}
-	for range 6 {
+	for range 7 {
 		press(tea.KeyDown)
 	}
 	press(tea.KeyEnter)
@@ -111,7 +111,7 @@ func TestResizeKeepsSelectedAbsoluteRankAndBoundsStaleRows(t *testing.T) {
 	m.report.Rows = nil
 	for i := 0; i < 46; i++ {
 		key := strconv.Itoa(i)
-		m.report.Rows = append(m.report.Rows, protocol.TrafficRow{Key: key, Label: "Program " + key})
+		m.report.Rows = append(m.report.Rows, protocol.TrafficRow{Key: key, Label: "program-" + key})
 	}
 	m.row = 35
 	m.focus = focusRows
@@ -124,11 +124,11 @@ func TestResizeKeepsSelectedAbsoluteRankAndBoundsStaleRows(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("missing resized query")
 	}
-	if m.req.Offset+m.row != 35 || m.req.Limit != m.pageLimit() || m.report.Rows[m.row].Key != "35" {
+	if m.req.Offset+m.row != 35 || m.req.Limit != strings.Count(m.View(), "program-") || m.report.Rows[m.row].Key != "35" {
 		t.Fatalf("lost selected rank: %+v, %d", m.req, m.row)
 	}
 	_, _ = m.Update(response{generation: m.generation, err: errors.New("query failed")})
-	if v := m.View(); strings.Count(v, "\n")+1 > 20 || !strings.Contains(v, "Program 35") || !strings.Contains(v, "query failed") {
+	if v := m.View(); strings.Count(v, "\n")+1 > 20 || !strings.Contains(v, "program-35") || !strings.Contains(v, "query failed") {
 		t.Fatal(v)
 	}
 	nextOffset := m.req.Offset + min(m.req.Limit, m.pageLimit())

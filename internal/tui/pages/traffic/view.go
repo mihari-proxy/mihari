@@ -7,6 +7,7 @@ import (
 
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
 	"github.com/mihari-proxy/mihari/internal/diagnostics"
+	"github.com/mihari-proxy/mihari/internal/traffic/usagefmt"
 	"github.com/mihari-proxy/mihari/internal/tui/ui"
 )
 
@@ -73,7 +74,7 @@ func (m *Model) filterLines() []string {
 		}
 		controls = append(controls, m.theme.Info.Render(strings.Join(crumbs, sep)))
 	}
-	return controls
+	return append(controls, m.searchBar())
 }
 
 // summary keeps timestamps in the title when space allows. The controls and
@@ -160,8 +161,8 @@ func (m *Model) metricLines(width int) []string {
 	var inline, headings, amounts, stacked []string
 	for i, value := range values {
 		label := m.theme.TableHeader.Render(labels[i])
-		up := "↑ " + rankingAmount(uint64(max(0, value.Upload)))
-		down := "↓ " + rankingAmount(uint64(max(0, value.Download)))
+		up := "↑ " + usagefmt.Amount(uint64(max(0, value.Upload)))
+		down := "↓ " + usagefmt.Amount(uint64(max(0, value.Download)))
 		pair := ui.StyleTrafficPair(m.theme, up, down)
 		inline = append(inline, label+" "+pair)
 		w := max(ui.VisibleWidth(pair), len(labels[i]))

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -29,6 +30,7 @@ const (
 	focusOutbound
 	focusGroup
 	focusSort
+	focusSearch
 	focusHeader
 	focusRows
 )
@@ -39,7 +41,8 @@ type navigation struct {
 	filters                    map[string]string
 	labels                     map[string]string
 	focus, column, row, offset int
-	selected                   string
+	selected, search           string
+	searchCursor               int
 }
 
 // Model owns the selections and displayed page of ranked results.
@@ -56,6 +59,7 @@ type Model struct {
 	stack                                                         []navigation
 	preset, outbound                                              string
 	includeLAN, saving, editing, focused, active, loading, loaded bool
+	searching, rankingPending                                     bool
 	prefRevision, owner                                           uint64
 	from, to                                                      time.Time
 	fields                                                        [2]string
@@ -133,11 +137,17 @@ func (m *Model) RefreshSize() tea.Cmd {
 	return m.load(false)
 }
 func (m *Model) SetContentFocused(v bool) { m.focused = v }
-func (m *Model) FocusFirst()              { m.focus = focusRange }
-func (m *Model) Editing() bool            { return m.editing }
+func (m *Model) FocusFirst() {
+	m.focus = focusRange
+	m.searching = false
+}
+func (m *Model) Editing() bool { return m.editing }
 func (m *Model) HelpMode() string {
 	if m.editing {
 		return ui.ModeTrafficRange
+	}
+	if m.searching {
+		return ui.ModeSearch
 	}
 	return ""
 }
@@ -159,6 +169,8 @@ func (m *Model) ResetOwner() {
 	m.saving = false
 	m.loaded = false
 	m.report = protocol.TrafficReport{}
+	m.rankingPending = false
+	m.searching = false
 	m.req = protocol.TrafficQuery{}
 	m.reportedQuery = protocol.TrafficQuery{}
 	m.err = ""
@@ -174,6 +186,7 @@ func (m *Model) SetActive(v bool) tea.Cmd {
 	m.active = v
 	if !v {
 		m.invalidate()
+		m.searching = false
 		m.editing = false
 		return nil
 	}
@@ -193,6 +206,7 @@ func (m *Model) load(clear bool) tea.Cmd {
 	if clear {
 		m.err = ""
 		m.loaded = false
+		m.rankingPending = false
 		m.report = protocol.TrafficReport{}
 	}
 	if !m.active || m.client == nil {
@@ -202,7 +216,7 @@ func (m *Model) load(clear bool) tea.Cmd {
 	q := protocol.TrafficQuery{
 		From: from, To: to, Group: m.group, Sort: m.sort, Ascending: m.ascending,
 		Filters: maps.Clone(m.filters), Offset: m.offset, Limit: limit,
-		IncludeLAN: m.includeLAN, Outbound: m.outbound,
+		IncludeLAN: m.includeLAN, Outbound: m.outbound, Search: strings.TrimSpace(m.search),
 	}
 	// Reserve a lane for the exact period next to the sparkline. Each
 	// rendered cell represents all samples in its time bucket.
@@ -237,6 +251,7 @@ func (m *Model) Update(msg tea.Msg) (ui.Page, tea.Cmd) {
 			m.err = v.err.Error()
 		} else {
 			m.loaded = true
+			m.rankingPending = false
 			m.err = ""
 			m.report = v.report
 			m.reportedQuery = m.req
@@ -258,6 +273,11 @@ func (m *Model) Update(msg tea.Msg) (ui.Page, tea.Cmd) {
 		if m.active && uint64(v) == m.generation {
 			return m, m.load(false)
 		}
+	case searchTick:
+		if m.active && uint64(v) == m.generation {
+			return m, m.load(false)
+		}
+		return m, nil
 	case saved:
 		if m.owner != v.owner {
 			return m, nil
@@ -273,6 +293,13 @@ func (m *Model) Update(msg tea.Msg) (ui.Page, tea.Cmd) {
 	}
 	if m.editing {
 		return m, m.edit(msg)
+	}
+	if k, ok := msg.(tea.KeyPressMsg); ok && (k.String() == "ctrl+f" || (k.String() == "/" && m.focus != focusSearch)) {
+		m.FocusSearch()
+		return m, nil
+	}
+	if m.focus == focusSearch {
+		return m, m.editSearch(msg)
 	}
 	if k, ok := msg.(tea.KeyPressMsg); ok {
 		return m, m.key(k.String())
@@ -305,6 +332,9 @@ func (m *Model) key(key string) tea.Cmd {
 			m.focus = (m.focus + step + focusRows + 1) % (focusRows + 1)
 		} else {
 			m.focus = max(0, min(focusRows, m.focus+step))
+		}
+		if m.focus == focusSearch {
+			m.FocusSearch()
 		}
 	case "pgdown", "pgup":
 		if !m.loaded {
@@ -416,6 +446,7 @@ func (m *Model) drill() tea.Cmd {
 	m.remember()
 	r := m.report.Rows[m.row]
 	m.stack = append(m.stack, m.navigation)
+	m.search, m.searchCursor = "", 0
 	m.filters = maps.Clone(m.filters)
 	m.labels = maps.Clone(m.labels)
 	m.filters[m.group] = r.Key

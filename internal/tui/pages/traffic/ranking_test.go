@@ -126,3 +126,17 @@ func TestRanking_ConnsPositionBelowListUsesAbsoluteRank(t *testing.T) {
 		t.Fatalf("empty list:\n%s", v)
 	}
 }
+
+func TestPendingSearchDoesNotAnnounceZeroMatches(t *testing.T) {
+	m := New(nil, nil)
+	m.SetSize(84, 26)
+	m.loaded, m.loading, m.rankingPending = true, true, true
+	for _, tc := range []struct{ err, want string }{{"", "Searching…"}, {"offline", "Search unavailable"}} {
+		m.err = tc.err
+		m.loading = tc.err == ""
+		view := ansi.Strip(m.ranking(8))
+		if !strings.Contains(view, tc.want) || strings.Contains(view, "No matching usage") || strings.Contains(view, "0/0") || strings.Contains(view, "Programs · 0") {
+			t.Fatalf("unconfirmed count shown with err=%q:\n%s", tc.err, view)
+		}
+	}
+}
