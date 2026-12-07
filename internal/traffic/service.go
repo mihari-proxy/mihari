@@ -38,11 +38,11 @@ type Service struct {
 }
 type queryRequest struct{ run func(*collector) }
 type sample struct {
-	scope Scope
-	data  mihomo.Connections
-	err   error
-	epoch uint64
-	at    time.Time
+	scope    Scope
+	data     mihomo.Connections
+	err      error
+	epoch    uint64
+	finished time.Time
 }
 type identified struct {
 	interrupted bool
@@ -54,7 +54,8 @@ type writeBatch struct {
 	batch
 }
 type collector struct {
-	appliedStop *time.Time
+	appliedStop    *time.Time
+	retentionFloor int64 // Earliest minute allowed by the most recent pruning pass.
 	*Service
 	policy                                            protocol.TrafficPreferences
 	db                                                *history
@@ -253,6 +254,7 @@ func (c *collector) prune(ctx context.Context, now time.Time, force bool) {
 		return
 	}
 	cutoff := retentionCutoff(now, c.policy.RetentionDays)
+	c.retentionFloor = cutoff
 	c.pending.discardBefore(cutoff)
 	for i := range c.writes {
 		c.writes[i].discardBefore(cutoff)
@@ -354,7 +356,7 @@ func (c *collector) applyPolicy(ctx context.Context, now time.Time) {
 func (c *collector) accept(ctx context.Context, s sample) {
 	c.sampleCancel()
 	c.sampleCancel = nil
-	c.lastFinish = s.at
+	c.lastFinish = s.finished
 	if s.epoch != c.epoch.Load() || !c.options.Preferences().Enabled {
 		return
 	}
@@ -371,21 +373,38 @@ func (c *collector) accept(ctx context.Context, s sample) {
 		if c.interrupted.IsZero() {
 			c.interrupted = c.seen
 			if c.interrupted.IsZero() {
-				c.interrupted = s.at
+				c.interrupted = s.finished
+			}
+			if c.interrupted.Unix() < c.retentionFloor {
+				c.interrupted = time.Unix(c.retentionFloor, 0)
 			}
 		}
 		c.a.last = time.Time{}
 		c.a.previous = nil
 		return
 	}
+	at := s.scope.ObservedAt
+	if at.IsZero() {
+		at = s.finished
+	}
+	// A snapshot can finish enrichment after the new day has already been pruned.
+	// Its deltas, or closures referring to an older baseline, must respect that cutoff.
+	previous := c.a.last
 	if !c.interrupted.IsZero() {
-		c.pending.Gaps = append(c.pending.Gaps, makeGap(c.interrupted, s.at, !c.stopped.IsZero()))
+		g := makeGap(c.interrupted, at, !c.stopped.IsZero())
+		g.Start = max(g.Start, c.retentionFloor)
+		if g.Start <= g.End {
+			c.pending.Gaps = append(c.pending.Gaps, g)
+		}
 		c.interrupted = time.Time{}
 		c.stopped = time.Time{}
 	}
 	c.sampleError = ""
-	c.seen = s.at
-	c.a.observe(s.at, s.scope, s.data, &c.pending)
+	c.seen = at
+	c.a.observe(at, s.scope, s.data, &c.pending)
+	if at.Unix() < c.retentionFloor || (!previous.IsZero() && previous.Unix() < c.retentionFloor) {
+		c.pending.discardBefore(c.retentionFloor)
+	}
 	c.startLookup(ctx)
 }
 

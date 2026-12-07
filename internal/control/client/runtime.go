@@ -30,10 +30,11 @@ const (
 const SubscriptionMutationTimeout = 180 * time.Second
 
 type runtimeRequestOptions struct {
-	timeout       time.Duration
-	responseLimit int64
-	noTimeout     bool
-	quietCleanup  bool
+	timeout        time.Duration
+	responseLimit  int64
+	decodeResponse func(*http.Response) error
+	noTimeout      bool
+	quietCleanup   bool
 }
 
 type runtimeOutcome struct {
@@ -602,6 +603,9 @@ func (c *Client) doRuntimeOutcome(ctx context.Context, method, path string, inpu
 		return c.responseOutcome(ctx, response, options...)
 	}
 	defer c.closeRuntimeResponse(ctx, response, &outcome, options...)
+	if len(options) > 0 && options[0].decodeResponse != nil {
+		return runtimeOutcome{err: options[0].decodeResponse(response)}
+	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, responseLimit+1))
 	if err != nil {
 		return c.localRuntimeOutcome(err)

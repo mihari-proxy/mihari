@@ -3,7 +3,6 @@ package traffic
 
 import (
 	"context"
-	"maps"
 	"strings"
 	"time"
 
@@ -35,8 +34,6 @@ const (
 type navigation struct {
 	group, sort                string
 	ascending                  bool
-	filters                    map[string]string
-	labels                     map[string]string
 	focus, column, row, offset int
 	selected, search           string
 	searchCursor               int
@@ -54,7 +51,7 @@ type Model struct {
 	req, reportedQuery                                            protocol.TrafficQuery
 	report                                                        protocol.TrafficReport
 	err, formError                                                string
-	stack                                                         []navigation
+	detail                                                        *rankDetail
 	preset, outbound                                              string
 	includeLAN, saving, editing, focused, active, loading, loaded bool
 	searching, rankingPending                                     bool
@@ -91,7 +88,7 @@ func (s saved) Err() error              { return s.err }
 func New(c Client, factory func() (context.Context, context.CancelFunc)) *Model {
 	return &Model{
 		client: c, contextFor: factory, preset: "Today", outbound: "proxy", theme: ui.DefaultTheme(),
-		navigation: navigation{group: "program", sort: "total", filters: map[string]string{}, labels: map[string]string{}},
+		navigation: navigation{group: "program", sort: "total"},
 	}
 }
 func (m *Model) ID() ui.PageID { return ui.PageTraffic }
@@ -110,9 +107,7 @@ func (m *Model) SetSize(w, h int) {
 	m.sizeDirty = true
 	limit := m.pageLimit()
 	m.alignRanking(limit)
-	for i := range m.stack {
-		m.stack[i].alignPage(limit)
-	}
+
 }
 
 func (n *navigation) alignPage(limit int) {
@@ -137,7 +132,7 @@ func (m *Model) alignRanking(limit int) {
 
 // RefreshSize requests a page and trend sized for the terminal after resize.
 func (m *Model) RefreshSize() tea.Cmd {
-	if !m.active || !m.sizeDirty {
+	if !m.active || !m.sizeDirty || m.detail != nil {
 		return nil
 	}
 	return m.load(false)
@@ -150,6 +145,15 @@ func (m *Model) FocusFirst() {
 }
 func (m *Model) Editing() bool { return m.editing }
 func (m *Model) HelpMode() string {
+	if m.detail != nil {
+		if m.detail.connection != nil {
+			return ui.ModeDetail
+		}
+		if m.detail.query.Group != "connection" || m.detail.length() == 0 {
+			return ui.ModeTrafficBreakdown
+		}
+		return ui.ModeTrafficDetail
+	}
 	if m.MenuOpen() {
 		return ui.ModeTrafficFilter
 	}
@@ -185,8 +189,8 @@ func (m *Model) ResetOwner() {
 	m.req = protocol.TrafficQuery{}
 	m.reportedQuery = protocol.TrafficQuery{}
 	m.err = ""
-	m.navigation = navigation{group: "program", sort: "total", filters: map[string]string{}, labels: map[string]string{}}
-	m.stack = nil
+	m.navigation = navigation{group: "program", sort: "total"}
+	m.detail = nil
 }
 
 // SetActive fetches only while the page belongs to the active shell.
@@ -196,6 +200,7 @@ func (m *Model) SetActive(v bool) tea.Cmd {
 	}
 	m.active = v
 	if !v {
+		m.detail = nil
 		m.menu = nil
 		m.invalidate()
 		m.searching = false
@@ -231,7 +236,7 @@ func (m *Model) load(clear bool) tea.Cmd {
 	from, to := bounds(m.preset, time.Now(), m.from, m.to)
 	q := protocol.TrafficQuery{
 		From: from, To: to, Group: m.group, Sort: m.sort, Ascending: m.ascending,
-		Filters: maps.Clone(m.filters), Offset: m.offset, Limit: limit,
+		Offset: m.offset, Limit: limit,
 		IncludeLAN: m.includeLAN, Outbound: m.outbound, Search: strings.TrimSpace(m.search),
 	}
 	// Reserve a lane for the exact period next to the sparkline. Each
@@ -241,9 +246,13 @@ func (m *Model) load(clear bool) tea.Cmd {
 	if alongside := q.Points - 3 - ui.VisibleWidth(displayPeriod(q)); alongside >= 12 {
 		q.Points = alongside
 	}
-	ctx, cancel := m.contextFor()
 	m.sizeDirty = false
 	m.req = q
+	return m.query(q)
+}
+
+func (m *Model) query(q protocol.TrafficQuery) tea.Cmd {
+	ctx, cancel := m.contextFor()
 	m.loading = true
 	m.cancel = cancel
 	gen := m.generation
@@ -257,12 +266,21 @@ func (m *Model) load(clear bool) tea.Cmd {
 }
 func (m *Model) Update(msg tea.Msg) (ui.Page, tea.Cmd) {
 	switch v := msg.(type) {
+	case detailGeoIPResult:
+		if v.generation == m.generation && m.detail != nil && m.detail.connection != nil {
+			m.detail.connection.SetGeoIP(v.records, v.err)
+			m.cancel = nil
+		}
+		return m, nil
 	case response:
 		if !m.active || v.generation != m.generation {
 			return m, nil
 		}
 		m.loading = false
 		m.cancel = nil
+		if m.detail != nil {
+			return m, m.detailResult(v)
+		}
 		if v.err != nil {
 			m.err = v.err.Error()
 		} else {
@@ -304,7 +322,13 @@ func (m *Model) Update(msg tea.Msg) (ui.Page, tea.Cmd) {
 			return m, nil
 		}
 		m.SetPreferences(v.prefs)
+		if m.detail != nil {
+			return m, nil
+		}
 		return m, m.reloadRanking()
+	}
+	if m.detail != nil {
+		return m, m.detailKey(msg)
 	}
 	if m.MenuOpen() {
 		if k, ok := msg.(tea.KeyPressMsg); ok {
@@ -355,11 +379,6 @@ func (m *Model) key(key string) tea.Cmd {
 	}
 	switch key {
 	case "esc":
-		if len(m.stack) > 0 {
-			m.navigation = m.stack[len(m.stack)-1]
-			m.stack = m.stack[:len(m.stack)-1]
-			return m.load(true)
-		}
 		return func() tea.Msg { return ui.FocusRailMsg{} }
 	case "down", "up", "tab", "shift+tab":
 		step := 1
@@ -436,36 +455,6 @@ func (m *Model) remember() {
 	if m.row < len(m.report.Rows) {
 		m.selected = m.report.Rows[m.row].Key
 	}
-}
-func (m *Model) drill() tea.Cmd {
-	if !m.loaded || m.row >= len(m.report.Rows) || m.group == "process" {
-		return nil
-	}
-	if _, set := m.filters[m.group]; set {
-		return nil
-	}
-	m.remember()
-	r := m.report.Rows[m.row]
-	m.stack = append(m.stack, m.navigation)
-	m.search, m.searchCursor = "", 0
-	m.filters = maps.Clone(m.filters)
-	m.labels = maps.Clone(m.labels)
-	m.filters[m.group] = r.Key
-	m.labels[m.group] = r.Label
-	if _, ok := m.filters["program"]; ok {
-		if _, ok := m.filters["node"]; ok {
-			m.group = "process"
-		} else {
-			m.group = "node"
-		}
-	} else {
-		m.group = "program"
-	}
-	m.row = 0
-	m.offset = 0
-	m.selected = ""
-	m.focus = focusRows
-	return m.load(true)
 }
 func (m *Model) edit(msg tea.Msg) tea.Cmd {
 	if k, ok := msg.(tea.KeyPressMsg); ok {

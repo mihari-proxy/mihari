@@ -92,3 +92,120 @@ func TestStatsFilterMenuOwnsShellShortcuts(t *testing.T) {
 		t.Fatal("Esc did not restore Stats navigation")
 	}
 }
+
+type statsDetailFixture struct{ settingsTestClient }
+
+func (statsDetailFixture) TrafficHistory(_ context.Context, q protocol.TrafficQuery) (protocol.TrafficReport, error) {
+	r := protocol.TrafficReport{Count: 1}
+	if q.Group == "connection" {
+		r.Connections = []protocol.TrafficConnection{{Connection: protocol.Connection{ID: "sample-1", Metadata: protocol.ConnectionMetadata{Host: "example.test"}}}}
+	} else {
+		r.Rows = []protocol.TrafficRow{{Key: "browser", Label: "browser"}}
+	}
+	return r, nil
+}
+
+func TestStatsDetailsClearContentAndRestoreRanking(t *testing.T) {
+	m := goldenModel(t, ui.PageTraffic, 110, 32)
+	p := trafficpage.New(&statsDetailFixture{}, func() (context.Context, context.CancelFunc) { return context.WithCancel(t.Context()) })
+	m.pages[ui.PageTraffic] = p
+	m.resizePages()
+	deliver := func(msg tea.Msg) tea.Cmd { v, cmd := m.Update(msg); m = v.(Model); return cmd }
+	deliver(p.SetActive(true)())
+	m.focus = ui.Focus{Area: ui.FocusContent, Page: ui.PageTraffic}
+	p.SetContentFocused(true)
+	for range 7 {
+		deliver(tea.KeyPressMsg{Code: tea.KeyTab})
+	}
+	parent := strings.Split(m.View().Content, "\n")
+	open := deliver(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if open == nil || !p.DetailOpen() {
+		t.Fatal("Enter did not open ranking details")
+	}
+	deliver(open())
+	first := m.View().Content
+	verifyShell := func(view string) {
+		lines := strings.Split(view, "\n")
+		if lines[0] != parent[0] {
+			t.Fatal("dialog styled status bar")
+		}
+		railWidth := calculateLayout(m.width, m.height).RailWidth
+		// Keep the original escape codes that paint the rail, excluding codes
+		// from the right-hand pane that ansi.Cut appends after its final cell.
+		railPrefix := func(line string) string {
+			for i := range line {
+				if ansi.StringWidth(line[:i]) >= railWidth {
+					return line[:i]
+				}
+			}
+			return line
+		}
+		for y := 1; y < len(lines)-1; y++ {
+			if railPrefix(lines[y]) != railPrefix(parent[y]) {
+				t.Fatalf("dialog changed rail on row %d", y)
+			}
+		}
+		if strings.Contains(lines[len(lines)-1], "38;5;245") && !strings.Contains(parent[len(parent)-1], "38;5;245") {
+			t.Fatal("dialog dimmed footer")
+		}
+	}
+	verifyShell(first)
+	if view := ansi.Strip(first); strings.Contains(view, "Filters") || strings.Contains(view, "Programs ·") {
+		t.Fatalf("ranking still visible behind group details:\n%s", view)
+	}
+	if !strings.Contains(ansi.Strip(first), "Program details") {
+		t.Fatal(ansi.Strip(first))
+	}
+	deliver(tea.KeyPressMsg{Code: tea.KeyEnter})
+	verifyShell(m.View().Content)
+	if view := ansi.Strip(m.View().Content); strings.Contains(view, "Program details") || strings.Contains(view, "Filters") || strings.Contains(view, "Programs ·") {
+		t.Fatalf("parent still visible behind connection details:\n%s", view)
+	}
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Last observed") || !strings.Contains(view, ui.ConnectionDetailsTitle) {
+		t.Fatal(view)
+	}
+	for _, k := range []tea.KeyPressMsg{{Code: '5', Text: "5"}, {Code: 'f', Mod: tea.ModCtrl}, {Code: tea.KeyF4}} {
+		deliver(k)
+	}
+	if m.active != ui.PageTraffic || m.pageSettings != nil || !p.DetailOpen() {
+		t.Fatal("shortcut escaped the dialog")
+	}
+	deliver(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if got := m.View().Content; got != first {
+		t.Fatal("closing connection did not restore group details")
+	}
+	deliver(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if p.DetailOpen() || m.focus.Area != ui.FocusContent || !strings.Contains(ansi.Strip(m.View().Content), "Programs") {
+		t.Fatal("closing group details lost parent")
+	}
+}
+
+func TestTrafficDetailLevelsHonorShellQuit(t *testing.T) {
+	for _, tc := range []struct {
+		level, mode string
+	}{{"group", ui.ModeTrafficDetail}, {"connection", ui.ModeDetail}} {
+		t.Run(tc.level, func(t *testing.T) {
+			m := goldenModel(t, ui.PageTraffic, 110, 32)
+			p := trafficpage.New(&statsDetailFixture{}, func() (context.Context, context.CancelFunc) { return context.WithCancel(t.Context()) })
+			m.pages[ui.PageTraffic] = p
+			m.resizePages()
+			deliver := func(msg tea.Msg) tea.Cmd { v, cmd := m.Update(msg); m = v.(Model); return cmd }
+			deliver(p.SetActive(true)())
+			m.focus = ui.Focus{Area: ui.FocusContent, Page: ui.PageTraffic}
+			for range 7 {
+				deliver(tea.KeyPressMsg{Code: tea.KeyTab})
+			}
+			deliver(deliver(tea.KeyPressMsg{Code: tea.KeyEnter})())
+			if tc.mode == ui.ModeDetail {
+				deliver(tea.KeyPressMsg{Code: tea.KeyEnter})
+			}
+			if p.HelpMode() != tc.mode {
+				t.Fatalf("expected %q before q, got %q", tc.mode, p.HelpMode())
+			}
+			quit, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+			if !quit.(Model).quitting || cmd == nil {
+				t.Fatalf("q trapped in %s", tc.level)
+			}
+		})
+	}
+}

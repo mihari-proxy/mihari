@@ -17,7 +17,7 @@ func matchesConnection(connection protocol.Connection, query, source string, vis
 	}
 	cells := make(map[string]string, len(visibleColumns))
 	for _, column := range visibleColumns {
-		cells[column] = columnValue(connection, column)
+		cells[column] = ColumnText(connection, column)
 	}
 	return ui.MatchVisibleColumns(cells, visibleColumns, query)
 }

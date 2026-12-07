@@ -41,7 +41,7 @@ func validate(q protocol.TrafficQuery) (protocol.TrafficQuery, error) {
 		q.Offset < 0 || q.Limit < 1 || q.Limit > 200 || q.Points < 1 || q.Points > 500 {
 		return q, ErrQuery
 	}
-	if _, ok := groups[q.Group]; !ok {
+	if _, ok := groups[q.Group]; !ok && q.Group != "connection" {
 		return q, ErrQuery
 	}
 	switch q.Sort {
@@ -100,7 +100,20 @@ func (h *history) report(ctx context.Context, q protocol.TrafficQuery, overlays 
 	if err != nil {
 		return out, err
 	}
+	lo, hi := q.From.Truncate(time.Minute).Unix(), q.To.Truncate(time.Minute).Unix()
+	var preview *connectionPreview
+	if q.Group == "connection" {
+		preview = &connectionPreview{query: q, from: lo, to: hi}
+		if _, err = tx.ExecContext(ctx, "CREATE TEMP TABLE preview_connections ("+connectionColumns+"); CREATE TEMP TABLE preview_closures ("+closureColumns+")"); err != nil {
+			return out, err
+		}
+	}
 	for _, pending := range overlays {
+		if preview != nil {
+			if err = writeConnections(ctx, tx, pending, preview); err != nil {
+				return out, err
+			}
+		}
 		if err = insertBatch(ctx, tx, pending, true); err != nil {
 			return out, err
 		}
@@ -128,7 +141,6 @@ func (h *history) report(ctx context.Context, q protocol.TrafficQuery, overlays 
 	if first.Valid {
 		out.Earliest = time.Unix(first.Int64, 0)
 	}
-	lo, hi := q.From.Truncate(time.Minute).Unix(), q.To.Truncate(time.Minute).Unix()
 	bounds := []any{lo, hi, lo, hi}
 	if err = tx.QueryRowContext(ctx, counterView+"SELECT coalesce(sum(up),0),coalesce(sum(down),0) FROM observations", bounds...).Scan(&out.Core.Upload, &out.Core.Download); err != nil {
 		return out, err
@@ -143,6 +155,12 @@ func (h *history) report(ctx context.Context, q protocol.TrafficQuery, overlays 
 		scope = "kind IN ('local','lan')"
 	}
 	where = " FROM observed WHERE " + scope + " AND " + where
+	if q.Group == "connection" {
+		if err := readConnections(ctx, tx, q, where, args, &out); err != nil {
+			return out, err
+		}
+		return out, nil
+	}
 	if err := readRanking(ctx, tx, q, where, args, &out); err != nil {
 		return out, err
 	}

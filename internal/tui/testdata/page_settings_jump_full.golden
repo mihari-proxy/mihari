@@ -13,7 +13,7 @@
       │    Logs         │     No settings available yet                                      │
       │    Subs         │   ▾ Stats ───────────────────────────────────────────────────────  │
       │    Web GUI      │     Collect traffic history                                   [ ]  │
-      │    System       │     Sample interval (seconds)                               < 5 >  │
+      │    System       │     Sample interval (seconds)                               < 1 >  │
       │    Performance  │     Retention (days)                                           30  │
       │                 │   ▾ Rules ───────────────────────────────────────────────────────  │
       │                 │     No settings available yet                                      │

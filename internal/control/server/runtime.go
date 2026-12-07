@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/mihari-proxy/mihari/internal/connection"
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
 	"github.com/mihari-proxy/mihari/internal/core"
 	"github.com/mihari-proxy/mihari/internal/diagnostics"
@@ -367,19 +368,8 @@ func (s *Server) connections(writer http.ResponseWriter, request *http.Request) 
 
 func connectionListDTO(upstream mihomo.Connections) protocol.ConnectionList {
 	connections := make([]protocol.Connection, 0, len(upstream.Connections))
-	for _, connection := range upstream.Connections {
-		connections = append(connections, protocol.Connection{
-			ID: connection.ID, Start: connection.Start, Upload: connection.Upload, Download: connection.Download,
-			Chains: append([]string(nil), connection.Chains...), Rule: connection.Rule, RulePay: connection.RulePay,
-			Metadata: protocol.ConnectionMetadata{
-				Network: connection.Metadata.Network, Type: connection.Metadata.Type, SourceIP: connection.Metadata.SourceIP,
-				DestinationIP: connection.Metadata.DestinationIP, SourcePort: connection.Metadata.SourcePort,
-				DestinationPort: connection.Metadata.DestinationPort, Host: connection.Metadata.Host,
-				Process: connection.Metadata.Process, ProcessPath: connection.Metadata.ProcessPath,
-				InboundName: connection.Metadata.InboundName, InboundUser: connection.Metadata.InboundUser,
-				SniffHost: connection.Metadata.SniffHost, RemoteDestination: connection.Metadata.RemoteDestination,
-			},
-		})
+	for _, c := range upstream.Connections {
+		connections = append(connections, connection.Observe(c).ControlConnection())
 	}
 	return protocol.ConnectionList{
 		Schema: "mihari/v1", DownloadTotal: upstream.DownloadTotal, UploadTotal: upstream.UploadTotal, Connections: connections,

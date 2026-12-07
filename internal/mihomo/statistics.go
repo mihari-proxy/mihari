@@ -121,8 +121,6 @@ func (s *statisticsSnapshot) readConnections(d *json.Decoder) error {
 			return errors.New("duplicate connection in snapshot")
 		}
 		ids[conn.ID] = struct{}{}
-		// Discard metadata unrelated to accounting before retaining the row.
-		conn.Rule, conn.RulePay, conn.Metadata.Host, conn.Metadata.SniffHost, conn.Metadata.RemoteDestination = "", "", "", "", ""
 		s.Connections = append(s.Connections, conn)
 	}
 	return expectDelimiter(d, ']')

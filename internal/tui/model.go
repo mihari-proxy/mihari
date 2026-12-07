@@ -845,7 +845,7 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return model.dispatchPage(message)
 	}
 	name := key.String()
-	if page, ok := model.pages[model.active].(*trafficpage.Model); ok && (page.Editing() || page.MenuOpen()) {
+	if page, ok := model.pages[model.active].(*trafficpage.Model); ok && (page.Editing() || page.MenuOpen() || (page.DetailOpen() && name != "q")) {
 		if Classify(model.width, model.height) == ui.TooSmall && name != "esc" {
 			return model, nil
 		}

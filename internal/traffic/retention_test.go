@@ -1,12 +1,14 @@
 package traffic
 
 import (
+	"net/netip"
 	"path/filepath"
 	"testing"
 	"time"
 	_ "time/tzdata"
 
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
+	"github.com/mihari-proxy/mihari/internal/mihomo"
 )
 
 func TestRetention_FailedWriteCrossingMidnight(t *testing.T) {
@@ -129,4 +131,40 @@ func TestRetention_LocalDateAtMidnightTransition(t *testing.T) {
 			t.Errorf("%d days: got %v; want %s", days, got, want)
 		}
 	}
+}
+
+func TestRetention_DelayedSnapshotAfterMidnightPrune(t *testing.T) {
+	at := time.Date(2026, 12, 7, 23, 59, 59, 0, time.UTC)
+	finish := at.Add(2 * time.Second)
+	policy := protocol.DefaultTrafficPreferences()
+	policy.RetentionDays, policy.Enabled = 1, true
+	c := collector{Service: New(Options{Path: filepath.Join(t.TempDir(), "traffic.db"), Preferences: func() protocol.TrafficPreferences { return policy }}), policy: policy, pending: newBatch()}
+	if err := c.open(true); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := c.db.db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	scope := Scope{PID: 1, Started: at.Add(-time.Hour), ObservedAt: at, Networks: []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")}}
+	c.a.observe(at.Add(-time.Second), scope, mihomo.Connections{}, &c.pending)
+	c.prune(t.Context(), finish, true)
+	c.sampleCancel = func() {}
+	snap := mihomo.Connections{UploadTotal: 100, Connections: []mihomo.Connection{{ID: "late", Start: at, Upload: 100, Metadata: mihomo.ConnectionMetadata{SourceIP: "192.168.1.10", Process: "client"}}}}
+	c.accept(t.Context(), sample{scope: scope, data: snap, finished: finish})
+	if !c.seen.Equal(at) || !c.lastFinish.Equal(finish) {
+		t.Errorf("sample time %v, scheduling finish %v", c.seen, c.lastFinish)
+	}
+	query := protocol.TrafficQuery{Group: "program", IncludeLAN: true, Outbound: "all", Sort: "total", From: at, To: finish}
+	verify := func(label string) {
+		t.Helper()
+		r, err := c.query(t.Context(), query)
+		if err != nil || !r.Earliest.IsZero() || r.Core.Upload != 0 || r.Filtered.Upload != 0 || r.Count != 0 || len(r.Trend) != 0 || len(c.pending.Connections) != 0 {
+			t.Fatalf("%s contains expired snapshot %+v, %v", label, r, err)
+		}
+	}
+	verify("preview")
+	c.flush(t.Context(), finish)
+	verify("durable")
 }

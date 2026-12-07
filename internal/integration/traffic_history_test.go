@@ -95,7 +95,7 @@ func TestTrafficHistory_IPCStopDrainsAttributionAndPreservesSQLite(t *testing.T)
 				case i >= numConnections-4:
 					path = "/synthetic/tool-suite/bin/updater"
 				}
-				c := mihomo.Connection{ID: strconv.Itoa(i), Start: time.Now(), Download: 5, Chains: []string{"node", "group"}, Metadata: mihomo.ConnectionMetadata{Network: "tcp", SourceIP: "127.0.0.1", SourcePort: strconv.Itoa(21000 + i), ProcessPath: path}}
+				c := mihomo.Connection{ID: strconv.Itoa(i), Start: time.Now(), Download: 5, Rule: "Domain", RulePay: "sample.test", Chains: []string{"node", "group"}, Metadata: mihomo.ConnectionMetadata{Network: "tcp", SourceIP: "127.0.0.1", SourcePort: strconv.Itoa(21000 + i), Host: "sample.test", ProcessPath: path}}
 				snap.Connections = append(snap.Connections, c)
 			}
 			snap.DownloadTotal += numConnections*5 + 50 // Includes unobserved short connections.
@@ -135,7 +135,8 @@ func TestTrafficHistory_IPCStopDrainsAttributionAndPreservesSQLite(t *testing.T)
 		return out
 	}
 	c, endpoint, stop := startHistoryDaemon(t, dir, core, resolve)
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	// Keep the test deadline below both explicit tick intervals.
+	ctx, cancel := context.WithTimeout(t.Context(), 14*time.Second)
 	defer cancel()
 	now := time.Now()
 	q := protocol.TrafficQuery{From: now.Add(-time.Minute), To: now.Add(time.Minute), Group: "process", Sort: "total", Outbound: "proxy"}
@@ -145,6 +146,8 @@ func TestTrafficHistory_IPCStopDrainsAttributionAndPreservesSQLite(t *testing.T)
 		t.Fatalf("unexpected authentication result: %v", err)
 	}
 	policy := protocol.DefaultTrafficPreferences()
+	// Force observations through policy changes, independently of the production default.
+	policy.IntervalSeconds = 30
 	apply := func(id string) {
 		t.Helper()
 		if _, err := c.UpdateTUIPreferences(ctx, protocol.UpdateTUIPreferencesRequest{OperationID: id, Traffic: &policy}); err != nil {
@@ -174,7 +177,7 @@ func TestTrafficHistory_IPCStopDrainsAttributionAndPreservesSQLite(t *testing.T)
 	apply("enable-history")
 	waitReport(func(r protocol.TrafficReport) bool { return r.Enabled && !r.LastSample.IsZero() })
 	// Changing interval triggers a fresh snapshot without waiting for a wall-clock tick.
-	policy.IntervalSeconds = 30
+	policy.IntervalSeconds = 15
 	apply("change-interval")
 	select {
 	case <-entered:
@@ -258,6 +261,20 @@ func TestTrafficHistory_IPCStopDrainsAttributionAndPreservesSQLite(t *testing.T)
 			if report.Filtered != original.Filtered || report.Core != original.Core || report.UnknownSource != original.UnknownSource || !slices.Equal(report.Trend, original.Trend) {
 				t.Fatalf("search changed summary or trend: %+v; before: %+v", report, original)
 			}
+		}
+	})
+	t.Run("sampled connection details after daemon restart", func(t *testing.T) {
+		query := q
+		query.Group = "connection"
+		query.Filters = map[string]string{"program": "path:/synthetic/tool-suite/bin/helper"}
+		report, err := c.TrafficHistory(ctx, query)
+		if err != nil || report.Count != 1 || len(report.Connections) != 1 {
+			t.Fatalf("persisted connection count %d, err %v", report.Count, err)
+		}
+		item := report.Connections[0]
+		conn := item.Connection
+		if item.Download != 5 || conn.ID != "129" || conn.Download != 5 || conn.Metadata.Host != "sample.test" || conn.RulePay != "sample.test" || !slices.Equal(conn.Chains, []string{"node", "group"}) || !item.LastObserved.Equal(preview.LastSample) {
+			t.Fatalf("unexpected historical connection: %+v", item)
 		}
 	})
 	if got := reads.Load(); got != 2 {

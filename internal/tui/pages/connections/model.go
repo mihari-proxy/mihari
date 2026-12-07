@@ -390,7 +390,7 @@ func (m *Model) openDetail(connection protocol.Connection) tea.Cmd {
 	m.detail = NewDetail(connection, m.dataset == datasetClosed)
 	m.detail.paused = m.paused
 	m.detail.SetSize(max(0, m.width-m.theme.Content.GetHorizontalPadding()), m.height)
-	addresses := publicConnectionAddresses(connection)
+	addresses := m.detail.GeoIPAddresses()
 	if m.client == nil || len(addresses) == 0 {
 		m.detail.SetGeoIP(nil, nil)
 		return nil
@@ -404,7 +404,9 @@ func (m *Model) openDetail(connection protocol.Connection) tea.Cmd {
 	}
 }
 
-func publicConnectionAddresses(connection protocol.Connection) []string {
+// GeoIPAddresses returns the distinct public IPs observed for the two route endpoints.
+func (d *Detail) GeoIPAddresses() []string {
+	connection := d.connection
 	candidates := []string{connection.Metadata.DestinationIP}
 	remote := connection.Metadata.RemoteDestination
 	if host, _, err := net.SplitHostPort(remote); err == nil {
@@ -582,7 +584,7 @@ func (m *Model) visibleRows() []protocol.Connection {
 	}
 	if m.sortDirection != sortDefault && m.sortColumn != "" {
 		slices.SortStableFunc(filtered, func(first, second protocol.Connection) int {
-			comparison := strings.Compare(columnValue(first, m.sortColumn), columnValue(second, m.sortColumn))
+			comparison := strings.Compare(ColumnText(first, m.sortColumn), ColumnText(second, m.sortColumn))
 			if m.sortColumn == "upload" || m.sortColumn == "download" || m.sortColumn == "traffic" {
 				comparison = compareInt(columnNumber(first, m.sortColumn), columnNumber(second, m.sortColumn))
 			}

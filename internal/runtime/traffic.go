@@ -57,6 +57,7 @@ func (s *trafficSampler) sample(ctx context.Context) (traffic.Scope, mihomo.Conn
 	if err != nil {
 		return scope, mihomo.Connections{}, err
 	}
+	scope.ObservedAt = time.Now()
 	if scope.Subscription == "" {
 		s.nodes = nil
 		s.subscription = ""

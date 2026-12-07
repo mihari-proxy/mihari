@@ -15,7 +15,7 @@ func (searchTick) DiagnosticPage() ui.PageID { return ui.PageTraffic }
 
 // FocusSearch moves the caret to the end of the current ranking's query.
 func (m *Model) FocusSearch() (tea.Cmd, bool) {
-	if m.editing || m.MenuOpen() {
+	if m.detail != nil || m.editing || m.MenuOpen() {
 		return nil, false
 	}
 	m.searching = true
@@ -37,7 +37,11 @@ func (m *Model) editSearch(msg tea.Msg) tea.Cmd {
 			}
 			m.searching = false
 			return nil
-		case "up", "shift+tab":
+		case "up":
+			m.searching = false
+			m.focus = focusRange
+			return nil
+		case "shift+tab":
 			m.searching = false
 			m.focus = focusSort
 			return nil

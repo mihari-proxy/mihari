@@ -45,15 +45,14 @@ func TestRankingKeyboardAndDrill(t *testing.T) {
 	}
 	press(tea.KeyEnter)
 	q := c.queries[len(c.queries)-1]
-	if q.Group != "node" || q.Filters["program"] != "program-key" {
-		t.Fatalf("program drill: %+v", q)
+	if q.Group != "connection" || q.Filters["program"] != "program-key" || m.group != "program" {
+		t.Fatalf("program detail: %+v", q)
 	}
-	press(tea.KeyEnter)
+	press(tea.KeyTab)
 	q = c.queries[len(c.queries)-1]
-	if q.Group != "process" || q.Filters["node"] != "node-key" || q.Filters["program"] != "program-key" {
-		t.Fatalf("node drill: %+v", q)
+	if q.Group != "process" || q.Filters["program"] != "program-key" {
+		t.Fatalf("process breakdown: %+v", q)
 	}
-	press(tea.KeyEscape)
 	press(tea.KeyEscape)
 	press(tea.KeyUp)
 	press(tea.KeyRight)
@@ -183,8 +182,8 @@ func TestPollingSmallerRankingKeepsProgramUnderCursor(t *testing.T) {
 	}
 	sampleRanking(t, m, poll(), "disk full")
 	_, drill := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	if drill == nil || m.req.Filters["program"] != want {
-		t.Fatalf("opened %v instead of program %s", m.req.Filters, want)
+	if drill == nil || m.detail.query.Filters["program"] != want {
+		t.Fatalf("opened %v instead of program %s", m.detail.query.Filters, want)
 	}
 }
 
@@ -198,10 +197,10 @@ func TestReturningToSmallerRankingKeepsSelectedProgram(t *testing.T) {
 	m.focus, m.row = focusRows, len(m.report.Rows)-1
 	want := m.report.Rows[m.row].Key
 	_, drill := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	sampleRanking(t, m, drill(), "disk full")
+	m.Update(drill())
 	_, back := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.loaded || len(m.report.Rows) != 0 {
-		t.Fatal("parent reused cached child ranking while loading")
+	if !m.loaded || m.report.Rows[m.row].Key != want {
+		t.Fatal("parent selection was lost")
 	}
 	sampleRanking(t, m, back(), "disk full")
 	if got := m.report.Rows[m.row].Key; got != want {
@@ -252,5 +251,25 @@ func TestPagingMovesPastVisibleWindowWhenNoticeShrinksTable(t *testing.T) {
 				t.Fatalf("page offset %d, want %d", m.req.Offset, want)
 			}
 		})
+	}
+}
+
+func TestOpeningRankKeepsParentGroupingAndArrowReturnsToRange(t *testing.T) {
+	c := new(exampleClient)
+	m := New(c, func() (context.Context, context.CancelFunc) { return context.WithCancel(t.Context()) })
+	m.SetSize(90, 30)
+	m.Update(m.SetActive(true)())
+	m.focus = focusRows
+	_, open := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if open == nil || m.group != "program" || len(m.req.Filters) != 0 {
+		t.Fatalf("opening details changed the ranking to %s, filters %v", m.group, m.req.Filters)
+	}
+	m.Update(open())
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	for range 3 {
+		m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	}
+	if m.focus != focusRange {
+		t.Errorf("returned to filter %d", m.focus)
 	}
 }

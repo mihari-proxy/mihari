@@ -7,6 +7,7 @@ import (
 
 	lipgloss "charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/mihari-proxy/mihari/internal/traffic/usagefmt"
 	"github.com/mihari-proxy/mihari/internal/tui/ui"
 )
 
@@ -81,7 +82,7 @@ func (d *Detail) bodyLines(width int) []string {
 func (d *Detail) trafficView(width int) string {
 	theme := ui.DefaultTheme()
 	rateLabel := "Rate"
-	if d.closed {
+	if d.sampled || d.closed {
 		rateLabel = "Last rate"
 	}
 	columnWidth := width
@@ -89,12 +90,19 @@ func (d *Detail) trafficView(width int) string {
 		columnWidth = (width - 4) / 2
 	}
 	column := func(title, totalLabel, rate, total string, style lipgloss.Style) string {
+		if d.sampled && !d.rateObserved {
+			rate = ui.MissingValue
+		}
 		return style.Render(ansi.Hardwrap(title, columnWidth, true)) + "\n" +
 			detailFieldColumns(rateLabel, style.Render(rate), columnWidth, 12) + "\n" +
 			detailFieldColumns(totalLabel, style.Render(total), columnWidth, 12)
 	}
-	up := column("↑ Upload", "Sent", ui.FormatRate(d.connection.UploadSpeed), ui.FormatBytes(d.connection.Upload), theme.Success)
-	down := column("↓ Download", "Received", ui.FormatRate(d.connection.DownloadSpeed), ui.FormatBytes(d.connection.Download), theme.Info)
+	amount := ui.FormatBytes
+	if d.sampled {
+		amount = func(v int64) string { return usagefmt.Amount(uint64(max(0, v))) }
+	}
+	up := column("↑ Upload", "Sent", ui.FormatRate(d.connection.UploadSpeed), amount(d.connection.Upload), theme.Success)
+	down := column("↓ Download", "Received", ui.FormatRate(d.connection.DownloadSpeed), amount(d.connection.Download), theme.Info)
 	if width >= 64 {
 		return lipgloss.JoinHorizontal(lipgloss.Top, lipgloss.NewStyle().Width(columnWidth+4).Render(up), down)
 	}

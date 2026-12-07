@@ -11,6 +11,8 @@ import (
 
 // Scope identifies the running core and configuration in effect at observation.
 type Scope struct {
+	// ObservedAt is when the snapshot read completed, before enrichment.
+	ObservedAt                             time.Time
 	PID                                    int
 	Started                                time.Time
 	Subscription, SubscriptionName, Egress string
@@ -36,15 +38,17 @@ type gap struct {
 	Stopped    bool
 }
 type batch struct {
-	Gaps     []gap
-	Facts    map[fact]protocol.TrafficBytes
-	Core     map[int64]bucket
-	Seen     time.Time
-	Resolved map[string]string
+	Closures    map[string]observedClose
+	Connections map[sampledKey]sampledConnection
+	Gaps        []gap
+	Facts       map[fact]protocol.TrafficBytes
+	Core        map[int64]bucket
+	Seen        time.Time
+	Resolved    map[string]string
 }
 
 func newBatch() batch {
-	return batch{Facts: map[fact]protocol.TrafficBytes{}, Core: map[int64]bucket{}, Resolved: map[string]string{}}
+	return batch{Closures: map[string]observedClose{}, Connections: map[sampledKey]sampledConnection{}, Facts: map[fact]protocol.TrafficBytes{}, Core: map[int64]bucket{}, Resolved: map[string]string{}}
 }
 
 type accounting struct {
@@ -74,36 +78,60 @@ func (a *accounting) observe(now time.Time, scope Scope, s mihomo.Connections, b
 		}
 	}
 	a.identities.observe(scope, s.Connections)
+	elapsed := now.Sub(a.last).Seconds()
 	previous := make(map[string]protocol.TrafficBytes, len(s.Connections))
 	for _, c := range s.Connections {
 		v := protocol.TrafficBytes{Upload: c.Upload, Download: c.Download}
 		previous[c.ID] = v
 		before, ok := a.previous[c.ID]
-		if !continuous && !freshCore {
-			continue
-		}
+		var delta, rate protocol.TrafficBytes
+		rateObserved := false
 		if ok && continuous {
 			if v.Upload < before.Upload || v.Download < before.Download {
 				observed.Gap = true
-				continue
+			} else {
+				delta = protocol.TrafficBytes{Upload: v.Upload - before.Upload, Download: v.Download - before.Download}
+				if elapsed > 0 {
+					rateObserved = true
+					rate.Upload = sampledByteRate(delta.Upload, elapsed)
+					rate.Download = sampledByteRate(delta.Download, elapsed)
+				}
 			}
-			v.Upload -= before.Upload
-			v.Download -= before.Download
-		} else if c.Start.Before(a.last) || c.Start.IsZero() || c.Start.After(now) {
-			continue
-		}
-		if v.Upload == 0 && v.Download == 0 {
-			continue
+		} else if (continuous || freshCore) && !c.Start.IsZero() && !c.Start.Before(a.last) && !c.Start.After(now) {
+			delta = v
 		}
 		k := fact{Minute: minute, Dimensions: dimensions(scope, c)}
+		key := k.Pending
+		if key == "" {
+			key = connectionKey(scope, c.ID)
+		}
 		if r := a.identities.active[k.Pending]; r.tried {
 			k.Instance = r.instance
 			k.Pending = ""
 		}
+		rk := sampledKey{k, key}
+		sample := b.Connections[rk]
+		sample.last = now
+		sample.connection = c
+		sample.rateObserved = rateObserved
+		sample.rate = rate
+		sample.Upload += delta.Upload
+		sample.Download += delta.Download
+		b.Connections[rk] = sample
+		if delta.Upload == 0 && delta.Download == 0 {
+			continue
+		}
 		total := b.Facts[k]
-		total.Upload += v.Upload
-		total.Download += v.Download
+		total.Upload += delta.Upload
+		total.Download += delta.Download
 		b.Facts[k] = total
+	}
+	if continuous && now.After(a.last) {
+		for id := range a.previous {
+			if _, present := previous[id]; !present {
+				b.Closures[connectionKey(scope, id)] = observedClose{minute: a.last.Truncate(time.Minute).Unix(), at: now}
+			}
+		}
 	}
 	b.Core[minute] = observed
 	b.Seen = now
