@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
@@ -261,39 +262,46 @@ func TestSchedule_PeriodicDeadlineUsesItsOwnClockPhase(t *testing.T) {
 }
 
 func TestSchedule_F4CadenceChangesWithoutAnExtraFastPollAfterClose(t *testing.T) {
-	timer := &manualSnapshotTimer{ticks: make(chan time.Time, 1), resets: make(chan time.Duration, 64)}
-	clock := &manualSnapshotClock{now: time.Unix(100, 1), timer: timer}
-	s := New(newFakeClient(), Options{snapshotClock: clock})
-	ctx, cancel := context.WithCancel(t.Context())
-	done := make(chan struct{})
-	go func() { defer close(done); s.schedule(ctx) }()
-	t.Cleanup(func() { cancel(); <-done })
-	s.owners <- snapshotOwner{online: true, epoch: 1, status: protocol.Status{Capabilities: []string{protocol.CapabilityPreferences}}}
-	scheduledEvent(t, s, EventPreferences, true)
-	expectDelay := func(want time.Duration) {
-		t.Helper()
-		select {
-		case got := <-timer.resets:
-			if got != want {
-				t.Fatalf("next delay=%v want %v", got, want)
+	synctest.Test(t, func(t *testing.T) {
+		s := New(newFakeClient(), Options{})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go s.schedule(ctx)
+		s.owners <- snapshotOwner{online: true, epoch: 1, status: protocol.Status{Capabilities: []string{protocol.CapabilityPreferences}}}
+
+		// Observe every completed preference read after the scheduler and its
+		// workers settle. Wakes may re-arm the same deadline several times.
+		expectReads := func(after time.Duration, want int) {
+			t.Helper()
+			time.Sleep(after) // Virtual time inside the synctest bubble.
+			synctest.Wait()
+			got := 0
+			for len(s.control) > 0 {
+				event := <-s.control
+				if event.Kind == EventPreferences {
+					if !s.Valid(event) || event.Err != nil {
+						t.Fatalf("invalid preferences event: %+v", event)
+					}
+					got++
+				}
 			}
-		case <-time.After(time.Second):
-			t.Fatal("scheduler did not arm resource deadline")
+			if got != want {
+				t.Fatalf("after %v got %d preference reads, want %d", after, got, want)
+			}
 		}
-	}
-	expectDelay(5 * time.Second)
-	s.SetDemand(Demand{Page: "rules", PreferencesOpen: true})
-	scheduledEvent(t, s, EventPreferences, true)
-	expectDelay(time.Second)
-	s.SetDemand(Demand{Page: "rules"})
-	expectDelay(5 * time.Second)
-	clock.mu.Lock()
-	clock.now = clock.now.Add(5 * time.Second)
-	now := clock.now
-	clock.mu.Unlock()
-	timer.ticks <- now
-	scheduledEvent(t, s, EventPreferences, true)
-	expectDelay(5 * time.Second)
+		expectReads(0, 1)
+		expectReads(4*time.Second, 0)
+		expectReads(time.Second, 1)
+
+		s.SetDemand(Demand{Page: "rules", PreferencesOpen: true})
+		expectReads(0, 1)
+		expectReads(time.Second, 1)
+
+		s.SetDemand(Demand{Page: "rules"})
+		expectReads(0, 0)
+		expectReads(4*time.Second, 0)
+		expectReads(time.Second, 1)
+	})
 }
 
 func TestSchedule_QueuedLoadingStateIsRetiredWithItsRequest(t *testing.T) {

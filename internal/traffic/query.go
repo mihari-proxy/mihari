@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
+	"github.com/mihari-proxy/mihari/internal/traffic/usagefmt"
 )
 
 // ErrQuery identifies unsupported history filters or query ranges.
@@ -142,27 +143,7 @@ func (h *history) report(ctx context.Context, q protocol.TrafficQuery, overlays 
 		scope = "kind IN ('local','lan')"
 	}
 	where = " FROM observed WHERE " + scope + " AND " + where
-	group := groups[q.Group]
-	if err = tx.QueryRowContext(ctx, usageView+"SELECT coalesce(sum(up),0),coalesce(sum(down),0),count(DISTINCT "+group.key+")"+where, args...).Scan(&out.Filtered.Upload, &out.Filtered.Download, &out.Count); err != nil {
-		return out, err
-	}
-	order := map[string]string{"upload": "sum(up)", "download": "sum(down)", "total": "(sum(up)+sum(down))", "name": "min(" + group.label + ")"}[q.Sort]
-	direction := " DESC"
-	if q.Ascending {
-		direction = " ASC"
-	}
-	rows, err := tx.QueryContext(ctx, usageView+"SELECT "+group.key+",min("+group.label+"),sum(up),sum(down)"+where+" GROUP BY "+group.key+" ORDER BY "+order+direction+","+group.key+" LIMIT ? OFFSET ?", append(args[:len(args):len(args)], q.Limit, q.Offset)...)
-	if err != nil {
-		return out, err
-	}
-	for rows.Next() {
-		var r protocol.TrafficRow
-		if err := rows.Scan(&r.Key, &r.Label, &r.Upload, &r.Download); err != nil {
-			return out, errors.Join(err, rows.Close())
-		}
-		out.Rows = append(out.Rows, r)
-	}
-	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+	if err := readRanking(ctx, tx, q, where, args, &out); err != nil {
 		return out, err
 	}
 	minuteCount := (hi-lo)/60 + 1
@@ -221,4 +202,61 @@ func (h *history) report(ctx context.Context, q protocol.TrafficQuery, overlays 
 	}
 	sort.Slice(out.Trend, func(i, j int) bool { return out.Trend[i].Minute < out.Trend[j].Minute })
 	return out, nil
+}
+
+func readRanking(ctx context.Context, tx *sql.Tx, q protocol.TrafficQuery, where string, args []any, out *protocol.TrafficReport) error {
+	group := groups[q.Group]
+	needle := strings.ToLower(strings.TrimSpace(q.Search))
+	// With a search, the grouped scan below counts the matching rows.
+	count := "0"
+	if needle == "" {
+		count = "count(DISTINCT " + group.key + ")"
+	}
+	if err := tx.QueryRowContext(ctx, usageView+"SELECT coalesce(sum(up),0),coalesce(sum(down),0),"+count+where, args...).Scan(&out.Filtered.Upload, &out.Filtered.Download, &out.Count); err != nil {
+		return err
+	}
+	order := map[string]string{"upload": "sum(up)", "download": "sum(down)", "total": "(sum(up)+sum(down))", "name": "min(" + group.label + ")"}[q.Sort]
+	direction := " DESC"
+	if q.Ascending {
+		direction = " ASC"
+	}
+	query := usageView + "SELECT " + group.key + ",min(" + group.label + "),sum(up),sum(down)" + where + " GROUP BY " + group.key + " ORDER BY " + order + direction + "," + group.key
+	if needle == "" {
+		query += " LIMIT ? OFFSET ?"
+		args = append(args[:len(args):len(args)], q.Limit, q.Offset)
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var r protocol.TrafficRow
+		if err := rows.Scan(&r.Key, &r.Label, &r.Upload, &r.Download); err != nil {
+			return errors.Join(err, rows.Close())
+		}
+		if needle != "" {
+			if !matchesRankedRow(r, needle) {
+				continue
+			}
+			out.Count++
+			if out.Count <= q.Offset || len(out.Rows) >= q.Limit {
+				continue
+			}
+		}
+		out.Rows = append(out.Rows, r)
+	}
+	return errors.Join(rows.Err(), rows.Close())
+}
+
+func matchesRankedRow(row protocol.TrafficRow, needle string) bool {
+	if strings.Contains(strings.ToLower(row.Label), needle) {
+		return true
+	}
+	upload, download := uint64(max(0, row.Upload)), uint64(max(0, row.Download))
+	for _, bytes := range [...]uint64{upload, download, upload + download} {
+		if strings.Contains(strings.ToLower(usagefmt.Amount(bytes)), needle) {
+			return true
+		}
+	}
+	return false
 }

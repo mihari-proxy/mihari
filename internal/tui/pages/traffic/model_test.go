@@ -40,7 +40,7 @@ func TestRankingKeyboardAndDrill(t *testing.T) {
 			_, _ = m.Update(cmd())
 		}
 	}
-	for range 6 {
+	for range 7 {
 		press(tea.KeyDown)
 	}
 	press(tea.KeyEnter)
@@ -111,7 +111,7 @@ func TestResizeKeepsSelectedAbsoluteRankAndBoundsStaleRows(t *testing.T) {
 	m.report.Rows = nil
 	for i := 0; i < 46; i++ {
 		key := strconv.Itoa(i)
-		m.report.Rows = append(m.report.Rows, protocol.TrafficRow{Key: key, Label: "Program " + key})
+		m.report.Rows = append(m.report.Rows, protocol.TrafficRow{Key: key, Label: "program-" + key})
 	}
 	m.row = 35
 	m.focus = focusRows
@@ -124,15 +124,16 @@ func TestResizeKeepsSelectedAbsoluteRankAndBoundsStaleRows(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("missing resized query")
 	}
-	if m.req.Offset != 30 || m.req.Limit != 6 || m.row != 5 || m.report.Rows[5].Key != "35" {
+	if m.req.Offset+m.row != 35 || m.req.Limit != strings.Count(m.View(), "program-") || m.report.Rows[m.row].Key != "35" {
 		t.Fatalf("lost selected rank: %+v, %d", m.req, m.row)
 	}
 	_, _ = m.Update(response{generation: m.generation, err: errors.New("query failed")})
-	if v := m.View(); strings.Count(v, "\n")+1 > 20 || !strings.Contains(v, "Program 35") || !strings.Contains(v, "query failed") {
+	if v := m.View(); strings.Count(v, "\n")+1 > 20 || !strings.Contains(v, "program-35") || !strings.Contains(v, "query failed") {
 		t.Fatal(v)
 	}
+	const nextOffset = 36 // program-35 was the final row on screen.
 	_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
-	if cmd == nil || m.req.Offset != 36 {
+	if cmd == nil || m.req.Offset != nextOffset {
 		t.Fatalf("paging after resize: %+v", m.req)
 	}
 }
@@ -152,10 +153,102 @@ func TestStaleReportKeepsItsOwnTrendAndTimeRange(t *testing.T) {
 			m.Update(response{generation: m.generation, err: errors.New("offline")})
 		}
 		v := m.View()
-		for _, want := range []string{"2026-03-01 00:00 — 2026-03-01 00:01", "█·", "No samples yet", "No successful save yet"} {
+		for _, want := range []string{"2026-03-01 00:00 — 00:01", "█·", "No samples yet", "No successful save yet"} {
 			if !strings.Contains(v, want) {
 				t.Errorf("failed=%v: missing %q in %q", failed, want, v)
 			}
 		}
+	}
+}
+
+func TestPollingSmallerRankingKeepsProgramUnderCursor(t *testing.T) {
+	c := new(exampleClient)
+	m := New(c, func() (context.Context, context.CancelFunc) { return context.WithCancel(t.Context()) })
+	m.SetSize(100, 34)
+	sampleRanking(t, m, m.SetActive(true)(), "")
+	_, poll := m.Update(tick(m.generation))
+	sampleRanking(t, m, poll(), "disk full")
+	m.focus, m.row = focusRows, len(m.report.Rows)-1
+	m.remember()
+	want := m.selected
+	previousLimit := m.req.Limit
+	_, poll = m.Update(tick(m.generation))
+	if m.req.Limit >= previousLimit {
+		t.Fatalf("notice did not shrink capacity %d -> %d", previousLimit, m.req.Limit)
+	}
+	if m.row >= len(m.report.Rows) || m.report.Rows[m.row].Key != want {
+		t.Fatal("selection moved before the new report arrived")
+	}
+	sampleRanking(t, m, poll(), "disk full")
+	_, drill := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if drill == nil || m.req.Filters["program"] != want {
+		t.Fatalf("opened %v instead of program %s", m.req.Filters, want)
+	}
+}
+
+func TestReturningToSmallerRankingKeepsSelectedProgram(t *testing.T) {
+	c := new(exampleClient)
+	m := New(c, func() (context.Context, context.CancelFunc) { return context.WithCancel(t.Context()) })
+	m.SetSize(100, 34)
+	sampleRanking(t, m, m.SetActive(true)(), "")
+	_, next := m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	sampleRanking(t, m, next(), "")
+	m.focus, m.row = focusRows, len(m.report.Rows)-1
+	want := m.report.Rows[m.row].Key
+	_, drill := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	sampleRanking(t, m, drill(), "disk full")
+	_, back := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.loaded || len(m.report.Rows) != 0 {
+		t.Fatal("parent reused cached child ranking while loading")
+	}
+	sampleRanking(t, m, back(), "disk full")
+	if got := m.report.Rows[m.row].Key; got != want {
+		t.Fatalf("returned to %q instead of selected program %q", got, want)
+	}
+}
+
+// sampleRanking returns the requested page from a stable ranking in each group.
+func sampleRanking(t *testing.T, m *Model, msg tea.Msg, warning string) {
+	t.Helper()
+	v := msg.(response)
+	v.report.Count = 200
+	v.report.SaveError = warning
+	v.report.Rows = nil
+	for i := range m.req.Limit {
+		key := m.req.Group + "-" + strconv.Itoa(i+m.req.Offset)
+		v.report.Rows = append(v.report.Rows, protocol.TrafficRow{Key: key, Label: key})
+	}
+	m.Update(v)
+}
+
+func TestPagingMovesPastVisibleWindowWhenNoticeShrinksTable(t *testing.T) {
+	for _, key := range []rune{tea.KeyPgDown, tea.KeyPgUp} {
+		t.Run(tea.KeyPressMsg{Code: key}.String(), func(t *testing.T) {
+			c := new(exampleClient)
+			m := New(c, func() (context.Context, context.CancelFunc) { return context.WithCancel(t.Context()) })
+			m.SetSize(58, 20)
+			sampleRanking(t, m, m.SetActive(true)(), "")
+			m.focus = focusRows
+			m.offset = m.req.Limit
+			sampleRanking(t, m, m.load(true)(), "")
+			m.row = len(m.report.Rows) - 1
+			m.remember()
+			m.err = "query failed"
+			m.report.SampleError = "offline"
+			m.report.SaveError = "disk full"
+			capacity := min(m.req.Limit, m.pageLimit())
+			if capacity >= len(m.report.Rows)-1 {
+				t.Fatal("not enough notices for scenario")
+			}
+			firstVisible := m.offset + m.row - capacity + 1
+			want := firstVisible + capacity
+			if key == tea.KeyPgUp {
+				want = max(0, firstVisible-capacity)
+			}
+			_, cmd := m.Update(tea.KeyPressMsg{Code: key})
+			if cmd == nil || m.req.Offset != want {
+				t.Fatalf("page offset %d, want %d", m.req.Offset, want)
+			}
+		})
 	}
 }

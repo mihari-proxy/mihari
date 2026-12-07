@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -29,6 +30,7 @@ const (
 	focusOutbound
 	focusGroup
 	focusSort
+	focusSearch
 	focusHeader
 	focusRows
 )
@@ -39,7 +41,8 @@ type navigation struct {
 	filters                    map[string]string
 	labels                     map[string]string
 	focus, column, row, offset int
-	selected                   string
+	selected, search           string
+	searchCursor               int
 }
 
 // Model owns the selections and displayed page of ranked results.
@@ -56,6 +59,7 @@ type Model struct {
 	stack                                                         []navigation
 	preset, outbound                                              string
 	includeLAN, saving, editing, focused, active, loading, loaded bool
+	searching, rankingPending                                     bool
 	prefRevision, owner                                           uint64
 	from, to                                                      time.Time
 	fields                                                        [2]string
@@ -92,8 +96,11 @@ func New(c Client, factory func() (context.Context, context.CancelFunc)) *Model 
 		navigation: navigation{group: "program", sort: "total", filters: map[string]string{}, labels: map[string]string{}},
 	}
 }
-func (m *Model) ID() ui.PageID  { return ui.PageTraffic }
-func (m *Model) pageLimit() int { return max(1, min(100, m.height-14)) }
+func (m *Model) ID() ui.PageID { return ui.PageTraffic }
+func (m *Model) pageLimit() int {
+	_, _, height := m.summaryLayout(m.height - len(m.filterLines()) - 4)
+	return min(100, rankingCapacity(height))
+}
 
 func (m *Model) SetSize(w, h int) {
 	// The shell supplies the outer pane size and pads the content on each side.
@@ -104,18 +111,28 @@ func (m *Model) SetSize(w, h int) {
 	m.width, m.height = w, h
 	m.sizeDirty = true
 	limit := m.pageLimit()
-	// Keep the selected absolute rank on screen until the new page arrives.
-	old := m.offset
-	align := func(n *navigation) { rank := n.offset + n.row; n.offset = (rank / limit) * limit; n.row = rank % limit }
-	align(&m.navigation)
+	m.alignRanking(limit)
 	for i := range m.stack {
-		align(&m.stack[i])
+		m.stack[i].alignPage(limit)
 	}
+}
+
+func (n *navigation) alignPage(limit int) {
+	rank := n.offset + n.row
+	n.offset = rank / limit * limit
+	n.row = rank % limit
+}
+
+// alignRanking preserves the absolute rank and its matching cached rows until
+// the next page arrives.
+func (m *Model) alignRanking(limit int) {
+	old := m.offset
+	m.alignPage(limit)
 	first := m.offset - old
 	if first >= 0 && first < len(m.report.Rows) {
 		m.report.Rows = m.report.Rows[first:min(len(m.report.Rows), first+limit)]
 	} else if len(m.report.Rows) > 0 {
-		m.report.Rows = nil
+		m.report = protocol.TrafficReport{}
 		m.loaded = false
 	}
 }
@@ -128,11 +145,17 @@ func (m *Model) RefreshSize() tea.Cmd {
 	return m.load(false)
 }
 func (m *Model) SetContentFocused(v bool) { m.focused = v }
-func (m *Model) FocusFirst()              { m.focus = focusRange }
-func (m *Model) Editing() bool            { return m.editing }
+func (m *Model) FocusFirst() {
+	m.focus = focusRange
+	m.searching = false
+}
+func (m *Model) Editing() bool { return m.editing }
 func (m *Model) HelpMode() string {
 	if m.editing {
 		return ui.ModeTrafficRange
+	}
+	if m.searching {
+		return ui.ModeSearch
 	}
 	return ""
 }
@@ -153,6 +176,11 @@ func (m *Model) ResetOwner() {
 	m.includeLAN = false
 	m.saving = false
 	m.loaded = false
+	m.report = protocol.TrafficReport{}
+	m.rankingPending = false
+	m.searching = false
+	m.req = protocol.TrafficQuery{}
+	m.reportedQuery = protocol.TrafficQuery{}
 	m.err = ""
 	m.navigation = navigation{group: "program", sort: "total", filters: map[string]string{}, labels: map[string]string{}}
 	m.stack = nil
@@ -166,6 +194,7 @@ func (m *Model) SetActive(v bool) tea.Cmd {
 	m.active = v
 	if !v {
 		m.invalidate()
+		m.searching = false
 		m.editing = false
 		return nil
 	}
@@ -181,10 +210,16 @@ func (m *Model) invalidate() {
 }
 func (m *Model) load(clear bool) tea.Cmd {
 	m.invalidate()
+	limit := m.pageLimit()
 	if clear {
 		m.err = ""
 		m.loaded = false
+		m.rankingPending = false
 		m.report = protocol.TrafficReport{}
+	}
+	// Notices can shrink either the current page or a restored parent page.
+	if m.row >= limit {
+		m.alignRanking(limit)
 	}
 	if !m.active || m.client == nil {
 		return nil
@@ -192,8 +227,15 @@ func (m *Model) load(clear bool) tea.Cmd {
 	from, to := bounds(m.preset, time.Now(), m.from, m.to)
 	q := protocol.TrafficQuery{
 		From: from, To: to, Group: m.group, Sort: m.sort, Ascending: m.ascending,
-		Filters: maps.Clone(m.filters), Offset: m.offset, Limit: m.pageLimit(),
-		Points: max(1, min(200, m.width-14)), IncludeLAN: m.includeLAN, Outbound: m.outbound,
+		Filters: maps.Clone(m.filters), Offset: m.offset, Limit: limit,
+		IncludeLAN: m.includeLAN, Outbound: m.outbound, Search: strings.TrimSpace(m.search),
+	}
+	// Reserve a lane for the exact period next to the sparkline. Each
+	// rendered cell represents all samples in its time bucket.
+	textWidth := max(1, m.width-4)
+	q.Points = max(1, min(200, textWidth-7))
+	if alongside := q.Points - 3 - ui.VisibleWidth(displayPeriod(q)); alongside >= 12 {
+		q.Points = alongside
 	}
 	ctx, cancel := m.contextFor()
 	m.sizeDirty = false
@@ -221,6 +263,7 @@ func (m *Model) Update(msg tea.Msg) (ui.Page, tea.Cmd) {
 			m.err = v.err.Error()
 		} else {
 			m.loaded = true
+			m.rankingPending = false
 			m.err = ""
 			m.report = v.report
 			m.reportedQuery = m.req
@@ -242,6 +285,11 @@ func (m *Model) Update(msg tea.Msg) (ui.Page, tea.Cmd) {
 		if m.active && uint64(v) == m.generation {
 			return m, m.load(false)
 		}
+	case searchTick:
+		if m.active && uint64(v) == m.generation {
+			return m, m.load(false)
+		}
+		return m, nil
 	case saved:
 		if m.owner != v.owner {
 			return m, nil
@@ -257,6 +305,13 @@ func (m *Model) Update(msg tea.Msg) (ui.Page, tea.Cmd) {
 	}
 	if m.editing {
 		return m, m.edit(msg)
+	}
+	if k, ok := msg.(tea.KeyPressMsg); ok && (k.String() == "ctrl+f" || (k.String() == "/" && m.focus != focusSearch)) {
+		m.FocusSearch()
+		return m, nil
+	}
+	if m.focus == focusSearch {
+		return m, m.editSearch(msg)
 	}
 	if k, ok := msg.(tea.KeyPressMsg); ok {
 		return m, m.key(k.String())
@@ -290,16 +345,21 @@ func (m *Model) key(key string) tea.Cmd {
 		} else {
 			m.focus = max(0, min(focusRows, m.focus+step))
 		}
+		if m.focus == focusSearch {
+			m.FocusSearch()
+		}
 	case "pgdown", "pgup":
 		if !m.loaded {
 			return nil
 		}
-		step := m.req.Limit
+		step := min(m.req.Limit, m.pageLimit())
+		first, _ := m.rankingWindow(step)
+		start := m.offset + first
 		if key == "pgup" {
 			step = -step
 		}
-		at := m.offset + step
-		if at < 0 || at >= m.report.Count {
+		at := max(0, start+step)
+		if at == start || at >= m.report.Count {
 			return nil
 		}
 		m.offset = at
@@ -400,6 +460,7 @@ func (m *Model) drill() tea.Cmd {
 	m.remember()
 	r := m.report.Rows[m.row]
 	m.stack = append(m.stack, m.navigation)
+	m.search, m.searchCursor = "", 0
 	m.filters = maps.Clone(m.filters)
 	m.labels = maps.Clone(m.labels)
 	m.filters[m.group] = r.Key

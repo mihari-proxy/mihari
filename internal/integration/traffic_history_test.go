@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -87,7 +88,14 @@ func TestTrafficHistory_IPCStopDrainsAttributionAndPreservesSQLite(t *testing.T)
 		snap := mihomo.Connections{DownloadTotal: 100}
 		if reads.Add(1) > 1 {
 			for i := range numConnections {
-				c := mihomo.Connection{ID: strconv.Itoa(i), Start: time.Now(), Download: 5, Chains: []string{"node", "group"}, Metadata: mihomo.ConnectionMetadata{Network: "tcp", SourceIP: "127.0.0.1", SourcePort: strconv.Itoa(21000 + i), ProcessPath: "/synthetic/browser"}}
+				path := "/synthetic/browser"
+				switch {
+				case i == numConnections-1:
+					path = "/synthetic/tool-suite/bin/helper"
+				case i >= numConnections-4:
+					path = "/synthetic/tool-suite/bin/updater"
+				}
+				c := mihomo.Connection{ID: strconv.Itoa(i), Start: time.Now(), Download: 5, Chains: []string{"node", "group"}, Metadata: mihomo.ConnectionMetadata{Network: "tcp", SourceIP: "127.0.0.1", SourcePort: strconv.Itoa(21000 + i), ProcessPath: path}}
 				snap.Connections = append(snap.Connections, c)
 			}
 			snap.DownloadTotal += numConnections*5 + 50 // Includes unobserved short connections.
@@ -221,6 +229,37 @@ func TestTrafficHistory_IPCStopDrainsAttributionAndPreservesSQLite(t *testing.T)
 		t.Fatal(err)
 	}
 	verify(reopened)
+	t.Run("program search before pagination over persisted history", func(t *testing.T) {
+		query := q
+		query.Group, query.Offset, query.Limit = "program", 0, 1
+		page := func() protocol.TrafficReport {
+			t.Helper()
+			report, err := c.TrafficHistory(ctx, query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return report
+		}
+		original := page()
+		if original.Count != 3 || len(original.Rows) != 1 || original.Rows[0].Label != "/synthetic/browser" || len(original.Trend) == 0 {
+			t.Fatalf("unsearched first page: %+v", original)
+		}
+		// Only a parent directory matches. Both programs were on later pages.
+		query.Search = "TOOL-SUITE"
+		for offset, want := range []struct {
+			path  string
+			bytes int64
+		}{{"/synthetic/tool-suite/bin/updater", 15}, {"/synthetic/tool-suite/bin/helper", 5}} {
+			query.Offset = offset
+			report := page()
+			if report.Count != 2 || len(report.Rows) != 1 || report.Rows[0].Label != want.path || report.Rows[0].Download != want.bytes {
+				t.Fatalf("search page %d: %+v", offset+1, report)
+			}
+			if report.Filtered != original.Filtered || report.Core != original.Core || report.UnknownSource != original.UnknownSource || !slices.Equal(report.Trend, original.Trend) {
+				t.Fatalf("search changed summary or trend: %+v; before: %+v", report, original)
+			}
+		}
+	})
 	if got := reads.Load(); got != 2 {
 		t.Fatalf("sampled after stopping: %d snapshots", got)
 	}

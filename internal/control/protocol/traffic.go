@@ -33,6 +33,7 @@ type TrafficQuery struct {
 	Group      string            `json:"group"`
 	Sort       string            `json:"sort"`
 	Ascending  bool              `json:"ascending"`
+	Search     string            `json:"search,omitempty"`
 	Filters    map[string]string `json:"filters,omitempty"`
 	Offset     int               `json:"offset,omitempty"`
 	Limit      int               `json:"limit,omitempty"`
