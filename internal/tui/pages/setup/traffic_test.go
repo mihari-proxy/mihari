@@ -30,3 +30,14 @@ func TestSetupTrafficReview_DefaultAndToggle(t *testing.T) {
 		t.Fatalf("final target %+v", client.update)
 	}
 }
+
+func TestAutomaticReadyCoreShowsPendingTrafficReview(t *testing.T) {
+	yes := true
+	m := New(&fakeClient{}, nil)
+	m.SetAutomatic(true)
+	m.Update(onboardingResultMsg{status: protocol.OnboardingStatus{TrafficChoice: &yes, MixedAddr: "127.0.0.1:9190", ControllerAddr: "127.0.0.1:9090", WebAddr: "127.0.0.1:9191"}, core: &protocol.CoreStatus{LocalReady: true}})
+	_ = m.resumeFromState()
+	if m.step != stepReview || !strings.Contains(m.View(), "[x] Record traffic history") {
+		t.Fatalf("missing fresh installation review: %s", m.View())
+	}
+}

@@ -71,6 +71,10 @@ func (m *Model) resumeFromState() tea.Cmd {
 		return nil
 	}
 	if m.coreLocal.LocalReady && m.automatic {
+		if m.status.TrafficChoice != nil {
+			m.step = stepReview
+			return m.fetchServiceStatus()
+		}
 		return func() tea.Msg { return ReadyMsg{} }
 	}
 	m.step = stepCore

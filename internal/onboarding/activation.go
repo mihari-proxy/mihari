@@ -17,6 +17,9 @@ func (s *Service) PrepareActivation(before State, complete *bool) (*PreparedUpda
 	after := before
 	if complete != nil {
 		after.Complete = *complete
+		if *complete {
+			after.TrafficChoicePending = false
+		}
 	}
 	return &PreparedUpdate{service: s, before: before, after: after}, nil
 }
@@ -26,7 +29,7 @@ func (p *PreparedUpdate) ActivationData() (string, []byte, error) {
 	if p == nil || p.service == nil {
 		return "", nil, dataError("onboarding activation unavailable")
 	}
-	raw, err := json.Marshal(persistedState{Schema: stateSchema, Complete: p.after.Complete, TrafficEnabled: p.after.TrafficEnabled})
+	raw, err := json.Marshal(persistedState{TrafficChoicePending: p.after.TrafficChoicePending, Schema: stateSchema, Complete: p.after.Complete, TrafficEnabled: p.after.TrafficEnabled})
 	return p.service.statePath, append(raw, '\n'), err
 }
 

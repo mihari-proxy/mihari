@@ -21,13 +21,17 @@ const (
 
 // State is the onboarding-owned persistent state.
 type State struct {
-	TrafficEnabled bool
-	Complete       bool
+	// TrafficChoicePending distinguishes a fresh instance from a legacy unfinished welcome.
+	TrafficChoicePending bool
+	TrafficEnabled       bool
+	Complete             bool
 }
 
 type Options struct {
 	StatePath            string
 	InitialSetupRequired bool
+	// OfferTrafficChoice marks a new installation whose first Setup should offer collection.
+	OfferTrafficChoice   bool
 	SaveState            func(string, State) (config.CommitResult, error)
 	OnPersistenceWarning func(error)
 }
@@ -58,9 +62,10 @@ type Update struct {
 }
 
 type persistedState struct {
-	TrafficEnabled bool   `json:"traffic_enabled,omitempty"`
-	Schema         string `json:"schema"`
-	Complete       bool   `json:"complete"`
+	TrafficChoicePending bool   `json:"traffic_choice_pending,omitempty"`
+	TrafficEnabled       bool   `json:"traffic_enabled,omitempty"`
+	Schema               string `json:"schema"`
+	Complete             bool   `json:"complete"`
 }
 
 type Service struct {
@@ -78,7 +83,7 @@ func Open(options Options) (*Service, error) {
 	}
 	state, err := loadState(options.StatePath)
 	if errors.Is(err, os.ErrNotExist) {
-		state = State{Complete: !options.InitialSetupRequired}
+		state = State{Complete: !options.InitialSetupRequired, TrafficChoicePending: options.OfferTrafficChoice}
 		result, saveErr := saver(options.StatePath, state)
 		if saveErr != nil {
 			return nil, saveErr
@@ -117,6 +122,9 @@ func (s *Service) UpdateSetup(complete, traffic *bool) (State, error) {
 	next := s.state
 	if complete != nil {
 		next.Complete = *complete
+		if *complete {
+			next.TrafficChoicePending = false
+		}
 	}
 	if traffic != nil {
 		next.TrafficEnabled = *traffic
@@ -168,14 +176,14 @@ func decodeState(raw []byte) (State, error) {
 	if persisted.Schema != stateSchema {
 		return State{}, dataError("unsupported onboarding state schema")
 	}
-	return State{Complete: persisted.Complete, TrafficEnabled: persisted.TrafficEnabled}, nil
+	return State{TrafficChoicePending: persisted.TrafficChoicePending, Complete: persisted.Complete, TrafficEnabled: persisted.TrafficEnabled}, nil
 }
 
 // Load reads existing onboarding state without creating or repairing it.
 func Load(path string) (State, error) { return loadState(path) }
 
 func saveState(path string, state State) (config.CommitResult, error) {
-	raw, err := json.Marshal(persistedState{Schema: stateSchema, Complete: state.Complete, TrafficEnabled: state.TrafficEnabled})
+	raw, err := json.Marshal(persistedState{TrafficChoicePending: state.TrafficChoicePending, Schema: stateSchema, Complete: state.Complete, TrafficEnabled: state.TrafficEnabled})
 	if err != nil {
 		return config.CommitResult{}, fmt.Errorf("encode onboarding state: %w", err)
 	}

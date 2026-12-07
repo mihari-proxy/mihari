@@ -35,14 +35,7 @@ func (m *Manager) UpdateTUIPreferences(ctx context.Context, operation Operation,
 		_, err := m.updateStateLocked(ctx, state.CommandMeta{
 			ID: operation.ID, Source: operation.Source, IfRevision: operation.IfRevision,
 		}, func(snapshot state.Snapshot) (state.Snapshot, error) {
-			if update.TrafficIncludeLAN != nil {
-				if update.Traffic != nil {
-					return snapshot, protocol.APIError{Code: protocol.CodeInvalidArgument, Message: "provide traffic settings or traffic_include_lan"}
-				}
-				cfg := m.TUIPreferences().Traffic
-				cfg.IncludeLAN = *update.TrafficIncludeLAN
-				update.Traffic = &cfg
-			}
+
 			var updateErr error
 			updated, updateErr = m.preferences.Update(ctx, update)
 			if updateErr != nil {

@@ -45,6 +45,9 @@ func (m *Manager) SetupRequired(ctx context.Context) (bool, error) {
 	if m.onboardingRestartRequired.Load() {
 		return true, nil
 	}
+	if m.preferences != nil && m.onboarding.State().TrafficChoicePending && !m.preferences.Snapshot().TrafficConfigured {
+		return true, nil
+	}
 	local, err := m.LocalCore(ctx)
 	return !local.Ready, err
 }
@@ -192,7 +195,7 @@ func applyEndpointUpdate(update onboarding.Update) func(*config.Settings) error 
 func (m *Manager) composeOnboardingStatus(onboardingState onboarding.State) onboarding.Status {
 	settings := m.settingsSnapshot()
 	var trafficChoice *bool
-	if m.preferences != nil && !onboardingState.Complete && !m.preferences.Snapshot().TrafficConfigured {
+	if m.preferences != nil && !onboardingState.Complete && (onboardingState.TrafficChoicePending || m.dataResetPending.Load()) && !m.preferences.Snapshot().TrafficConfigured {
 		enabled := true
 		trafficChoice = &enabled
 	}

@@ -89,6 +89,8 @@ type Service struct {
 }
 
 type document struct {
+	// TrafficIncludeLAN stores a view-only choice before any collection policy was saved.
+	TrafficIncludeLAN  bool                         `json:"traffic_include_lan,omitempty"`
 	Traffic            *protocol.TrafficPreferences `json:"traffic,omitempty"`
 	Performance        *PerformancePreferences      `json:"performance,omitempty"`
 	Schema             string                       `json:"schema"`
@@ -121,6 +123,7 @@ func Open(path string) (*Service, error) {
 		if validateErr := validateColumns(persisted.ConnectionsColumns); validateErr != nil {
 			return nil, fmt.Errorf("decode TUI preferences: %w", validateErr)
 		}
+		preferences.Traffic.IncludeLAN = persisted.TrafficIncludeLAN
 		if persisted.Traffic != nil {
 			if err := ValidateTraffic(*persisted.Traffic); err != nil {
 				return nil, err
@@ -163,12 +166,18 @@ func (s *Service) Update(ctx context.Context, update Update) (Preferences, error
 	}
 	// An omitted field preserves its committed value. An empty update retains
 	// the former invalid-columns error instead of silently writing a no-op.
-	if update.ConnectionsColumns != nil || (update.Proxies == nil && update.LogLevels == nil && update.Performance == nil && update.Traffic == nil) {
+	if update.ConnectionsColumns != nil || (update.Proxies == nil && update.LogLevels == nil && update.Performance == nil && update.Traffic == nil && update.TrafficIncludeLAN == nil) {
 		if err := validateColumns(update.ConnectionsColumns); err != nil {
 			return Preferences{}, err
 		}
 	}
 	next := s.Snapshot()
+	if update.TrafficIncludeLAN != nil {
+		if update.Traffic != nil {
+			return Preferences{}, ErrInvalidTraffic
+		}
+		next.Traffic.IncludeLAN = *update.TrafficIncludeLAN
+	}
 	if update.resetTraffic {
 		next.TrafficConfigured = false
 		next.Traffic = protocol.DefaultTrafficPreferences()
@@ -224,7 +233,7 @@ func (s *Service) Update(ctx context.Context, update Update) (Preferences, error
 	if next.TrafficConfigured {
 		traffic = &next.Traffic
 	}
-	raw, err := json.MarshalIndent(document{Traffic: traffic, Performance: performanceOverrides, Schema: fileSchema, ConnectionsColumns: next.ConnectionsColumns, Proxies: proxyOverrides, LogLevels: next.LogLevels}, "", "  ")
+	raw, err := json.MarshalIndent(document{TrafficIncludeLAN: traffic == nil && next.Traffic.IncludeLAN, Traffic: traffic, Performance: performanceOverrides, Schema: fileSchema, ConnectionsColumns: next.ConnectionsColumns, Proxies: proxyOverrides, LogLevels: next.LogLevels}, "", "  ")
 	if err != nil {
 		return Preferences{}, fmt.Errorf("encode TUI preferences: %w", err)
 	}

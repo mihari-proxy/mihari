@@ -1025,9 +1025,10 @@ func decodeOnboardingBytes(raw []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var persisted struct {
-		Schema         string `json:"schema"`
-		Complete       bool   `json:"complete"`
-		TrafficEnabled bool   `json:"traffic_enabled,omitempty"`
+		Schema               string `json:"schema"`
+		Complete             bool   `json:"complete"`
+		TrafficEnabled       bool   `json:"traffic_enabled,omitempty"`
+		TrafficChoicePending bool   `json:"traffic_choice_pending,omitempty"`
 	}
 	if err := dec.Decode(&persisted); err != nil {
 		return migrateData("invalid onboarding state")
@@ -1049,6 +1050,7 @@ func decodeTUIBytes(raw []byte) error {
 	dec.DisallowUnknownFields()
 	defaults := preferences.DefaultProxyPreferences()
 	persisted := struct {
+		TrafficIncludeLAN  bool                                `json:"traffic_include_lan,omitempty"`
 		Traffic            *protocol.TrafficPreferences        `json:"traffic,omitempty"`
 		Performance        *preferences.PerformancePreferences `json:"performance,omitempty"`
 		Schema             string                              `json:"schema"`

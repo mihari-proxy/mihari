@@ -22,7 +22,7 @@ func TestTrafficPreferences_SetupAndSubsequentEdits(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ob, err := onboarding.Open(onboarding.Options{StatePath: filepath.Join(dir, "onboarding.json"), InitialSetupRequired: required})
+		ob, err := onboarding.Open(onboarding.Options{StatePath: filepath.Join(dir, "onboarding.json"), InitialSetupRequired: required, OfferTrafficChoice: required})
 		if err != nil {
 			t.Fatal(err)
 		}

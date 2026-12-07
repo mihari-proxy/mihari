@@ -28,7 +28,7 @@ func TestPortRecovery_PreservesLatestSettingsAndRejectsCompletion(t *testing.T) 
 	if err := config.Save(paths.Settings, latest); err != nil {
 		t.Fatal(err)
 	}
-	r, err := NewPortRecovery(paths, state.NewStore(state.Snapshot{}), &ManagedPortConflict{}, nil)
+	r, err := NewPortRecovery(paths, state.NewStore(state.Snapshot{}), &ManagedPortConflict{}, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestPortRecovery_InitializationErrorsIdentifyStage(t *testing.T) {
 			if stage == "load port recovery settings" {
 				paths.Settings = dir
 			}
-			_, err := NewPortRecovery(paths, state.NewStore(state.Snapshot{}), &ManagedPortConflict{}, nil)
+			_, err := NewPortRecovery(paths, state.NewStore(state.Snapshot{}), &ManagedPortConflict{}, nil, false)
 			var pathError *os.PathError
 			var apiError protocol.APIError
 			preserved := errors.As(err, &pathError)
