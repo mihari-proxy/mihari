@@ -211,15 +211,15 @@ func (m *Model) invalidate() {
 func (m *Model) load(clear bool) tea.Cmd {
 	m.invalidate()
 	limit := m.pageLimit()
-	if !clear && m.row >= limit {
-		// A new status or warning can shrink the table between polls.
-		m.alignRanking(limit)
-	}
 	if clear {
 		m.err = ""
 		m.loaded = false
 		m.rankingPending = false
 		m.report = protocol.TrafficReport{}
+	}
+	// Notices can shrink either the current page or a restored parent page.
+	if m.row >= limit {
+		m.alignRanking(limit)
 	}
 	if !m.active || m.client == nil {
 		return nil

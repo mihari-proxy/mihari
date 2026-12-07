@@ -165,22 +165,9 @@ func TestPollingSmallerRankingKeepsProgramUnderCursor(t *testing.T) {
 	c := new(exampleClient)
 	m := New(c, func() (context.Context, context.CancelFunc) { return context.WithCancel(t.Context()) })
 	m.SetSize(100, 34)
-	// Each sample represents the requested slice of a stable program ranking.
-	sample := func(msg tea.Msg, warning string) {
-		t.Helper()
-		v := msg.(response)
-		v.report.Count = 200
-		v.report.SaveError = warning
-		v.report.Rows = nil
-		for i := range m.req.Limit {
-			key := strconv.Itoa(i + m.req.Offset)
-			v.report.Rows = append(v.report.Rows, protocol.TrafficRow{Key: key, Label: "program-" + key})
-		}
-		m.Update(v)
-	}
-	sample(m.SetActive(true)(), "")
+	sampleRanking(t, m, m.SetActive(true)(), "")
 	_, poll := m.Update(tick(m.generation))
-	sample(poll(), "disk full")
+	sampleRanking(t, m, poll(), "disk full")
 	m.focus, m.row = focusRows, len(m.report.Rows)-1
 	m.remember()
 	want := m.selected
@@ -192,9 +179,44 @@ func TestPollingSmallerRankingKeepsProgramUnderCursor(t *testing.T) {
 	if m.row >= len(m.report.Rows) || m.report.Rows[m.row].Key != want {
 		t.Fatal("selection moved before the new report arrived")
 	}
-	sample(poll(), "disk full")
+	sampleRanking(t, m, poll(), "disk full")
 	_, drill := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if drill == nil || m.req.Filters["program"] != want {
 		t.Fatalf("opened %v instead of program %s", m.req.Filters, want)
 	}
+}
+
+func TestReturningToSmallerRankingKeepsSelectedProgram(t *testing.T) {
+	c := new(exampleClient)
+	m := New(c, func() (context.Context, context.CancelFunc) { return context.WithCancel(t.Context()) })
+	m.SetSize(100, 34)
+	sampleRanking(t, m, m.SetActive(true)(), "")
+	_, next := m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	sampleRanking(t, m, next(), "")
+	m.focus, m.row = focusRows, len(m.report.Rows)-1
+	want := m.report.Rows[m.row].Key
+	_, drill := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	sampleRanking(t, m, drill(), "disk full")
+	_, back := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.loaded || len(m.report.Rows) != 0 {
+		t.Fatal("parent reused cached child ranking while loading")
+	}
+	sampleRanking(t, m, back(), "disk full")
+	if got := m.report.Rows[m.row].Key; got != want {
+		t.Fatalf("returned to %q instead of selected program %q", got, want)
+	}
+}
+
+// sampleRanking returns the requested page from a stable ranking in each group.
+func sampleRanking(t *testing.T, m *Model, msg tea.Msg, warning string) {
+	t.Helper()
+	v := msg.(response)
+	v.report.Count = 200
+	v.report.SaveError = warning
+	v.report.Rows = nil
+	for i := range m.req.Limit {
+		key := m.req.Group + "-" + strconv.Itoa(i+m.req.Offset)
+		v.report.Rows = append(v.report.Rows, protocol.TrafficRow{Key: key, Label: key})
+	}
+	m.Update(v)
 }
