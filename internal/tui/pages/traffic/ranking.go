@@ -62,8 +62,10 @@ func (m *Model) ranking(height int) string {
 func (m *Model) rankingColumns(width int) ([]ui.TableColumn, []int, int) {
 	gap, amountWidth := 2, 10
 	titles := []string{groupNames[m.group], "Upload", "Download", "Total"}
-	if width < 48 {
+	if width < 64 {
 		gap = 1
+	}
+	if width < 48 {
 		amountWidth = min(amountWidth, max(1, (width-10)/3))
 		titles[1], titles[2] = "Up", "Down"
 	}
@@ -95,17 +97,33 @@ func (m *Model) rankingColumns(width int) ([]ui.TableColumn, []int, int) {
 
 func (m *Model) rankingRow(r protocol.TrafficRow, widths []int, gap int, selected bool) string {
 	label := rankingLabel(m.group, r.Label, widths[0])
+	upload, download := uint64(max(0, r.Upload)), uint64(max(0, r.Download))
 	cells := []string{
 		ui.PadCell(label, widths[0], ui.AlignLeft),
-		m.theme.Success.Render(ui.PadCell(ui.FormatBytes(r.Upload), widths[1], ui.AlignRight)),
-		m.theme.Info.Render(ui.PadCell(ui.FormatBytes(r.Download), widths[2], ui.AlignRight)),
-		ui.PadCell(ui.FormatBytes(r.Upload+r.Download), widths[3], ui.AlignRight),
+		m.theme.Success.Render(ui.PadCell(rankingAmount(upload), widths[1], ui.AlignRight)),
+		m.theme.Info.Render(ui.PadCell(rankingAmount(download), widths[2], ui.AlignRight)),
+		ui.PadCell(rankingAmount(upload+download), widths[3], ui.AlignRight),
 	}
 	line := ui.FocusPrefix(selected) + ui.JoinCells(cells, gap)
 	if selected && m.focused {
 		return ui.ApplyFocusStyle(line, m.theme.RowFocus)
 	}
 	return line
+}
+
+// The two non-negative signed counters fit in uint64 when added. Use higher
+// IEC units for long histories so the value and unit fit in the same cell.
+func rankingAmount(bytes uint64) string {
+	const pib = 1 << 50
+	const eib = 1 << 60
+	switch {
+	case bytes >= eib:
+		return fmt.Sprintf("%.1f EiB", float64(bytes)/eib)
+	case bytes >= pib:
+		return fmt.Sprintf("%.1f PiB", float64(bytes)/pib)
+	default:
+		return ui.FormatBytes(int64(bytes))
+	}
 }
 
 func rankingLabel(group, raw string, width int) string {

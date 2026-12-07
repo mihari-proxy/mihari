@@ -22,21 +22,42 @@ func stamp(t time.Time) string {
 	return t.Local().Format(time.DateTime)
 }
 
-// View places the ranking directly below its controls and keeps usage context
-// outside the row viewport, even when diagnostic lines appear mid-session.
+// View renders usage, filters and the ranking in reading order.
 func (m *Model) View() string {
 	if m.editing {
 		return m.rangeForm()
 	}
-	q := m.req
+	q := m.displayedQuery()
+	filters := m.filterLines()
+	if !m.loaded {
+		message := m.theme.Muted.Render("Waiting for history")
+		switch {
+		case m.err != "":
+			message = m.theme.Danger.Render(plain(m.err))
+		case m.loading:
+			message = m.theme.Muted.Render("Loading history…")
+		}
+		return ui.RenderBorderedSection(m.theme, "Usage", message, m.width-2) + "\n" + strings.Join(filters, "\n")
+	}
+	usage := m.usageLines(q)
+	top := ui.RenderBorderedSection(m.theme, "Usage", strings.Join(usage, "\n"), m.width-2)
+	height := m.height - len(usage) - 2 - len(filters)
+	parts := append([]string{top}, filters...)
+	if height > 0 {
+		parts = append(parts, m.ranking(height))
+	}
+	return strings.Join(parts, "\n")
+}
+
+func (m *Model) displayedQuery() protocol.TrafficQuery {
 	if m.loaded {
-		q = m.reportedQuery
+		return m.reportedQuery
 	}
+	return m.req
+}
+
+func (m *Model) filterLines() []string {
 	controls := m.controls()
-	if !q.From.IsZero() {
-		period := q.From.Local().Format(minuteLayout) + " — " + q.To.Local().Format(minuteLayout)
-		controls = append(controls, m.theme.Muted.Render(period))
-	}
 	if len(m.stack) > 0 {
 		const sep = "  ›  "
 		part := max(1, (m.width-4-(len(m.stack)-1)*ui.VisibleWidth(sep))/len(m.stack))
@@ -52,29 +73,7 @@ func (m *Model) View() string {
 		}
 		controls = append(controls, m.theme.Info.Render(strings.Join(crumbs, sep)))
 	}
-	frame := func(title string, lines []string) string {
-		return ui.RenderBorderedSection(m.theme, title, strings.Join(lines, "\n"), m.width-2)
-	}
-	bar := frame(ui.ControlsSectionTitle, controls)
-	if !m.loaded {
-		message := m.theme.Muted.Render("Waiting for history")
-		switch {
-		case m.err != "":
-			message = m.theme.Danger.Render(plain(m.err))
-		case m.loading:
-			message = m.theme.Muted.Render("Loading history…")
-		}
-		return bar + "\n" + frame(rankingTitles[m.group], []string{message})
-	}
-	usage := m.usageLines(q)
-	available := m.height - len(controls) - 2 - len(usage)
-	footer := frame("Usage", usage)
-	if available >= 7 {
-		available -= 2 // Usage borders leave at least one row in a framed table.
-	} else {
-		footer = strings.Join(usage, "\n")
-	}
-	return strings.Join([]string{bar, m.ranking(max(1, available)), footer}, "\n")
+	return controls
 }
 
 func (m *Model) usageLines(q protocol.TrafficQuery) []string {
@@ -88,10 +87,23 @@ func (m *Model) usageLines(q protocol.TrafficQuery) []string {
 	if !r.LastSample.IsZero() {
 		asOf = "Data as of " + stamp(r.LastSample)
 	}
-	lines := []string{status + " · " + m.theme.Muted.Render(asOf)}
-	if ui.VisibleWidth(lines[0]) > width {
-		lines = []string{status, m.theme.Muted.Render(asOf)}
+	// Put the measured period and freshness on one line when both fit.
+	timing := status + " · " + m.theme.Muted.Render(asOf)
+	var lines []string
+	if ui.VisibleWidth(timing) > width {
+		lines = append(lines, status)
+		timing = m.theme.Muted.Render(asOf)
 	}
+	if !q.From.IsZero() {
+		period := m.theme.Muted.Render(q.From.Local().Format(minuteLayout) + " — " + q.To.Local().Format(minuteLayout))
+		if ui.VisibleWidth(timing+"   "+period) <= width {
+			timing += "   " + period
+		} else {
+			lines = append(lines, timing)
+			timing = period
+		}
+	}
+	lines = append(lines, timing)
 	lines = append(lines, m.metricLines(width)...)
 	if len(r.Trend) > 0 {
 		graph := trend(r.Trend, q)
@@ -136,24 +148,32 @@ func (m *Model) usageLines(q protocol.TrafficQuery) []string {
 func (m *Model) metricLines(width int) []string {
 	labels := []string{"Filtered", "Core", "Unknown source"}
 	values := []protocol.TrafficBytes{m.report.Filtered, m.report.Core, m.report.UnknownSource}
-	var headings, amounts []string
+	var inline, headings, amounts, stacked []string
 	for i, value := range values {
-		pair := ui.StyleTrafficPair(m.theme, "↑ "+ui.FormatBytes(value.Upload), "↓ "+ui.FormatBytes(value.Download))
+		label := m.theme.TableHeader.Render(labels[i])
+		up := "↑ " + rankingAmount(uint64(max(0, value.Upload)))
+		down := "↓ " + rankingAmount(uint64(max(0, value.Download)))
+		pair := ui.StyleTrafficPair(m.theme, up, down)
+		inline = append(inline, label+" "+pair)
 		w := max(ui.VisibleWidth(pair), len(labels[i]))
-		headings = append(headings, m.theme.TableHeader.Render(ui.PadCell(labels[i], w, ui.AlignLeft)))
+		headings = append(headings, ui.PadCell(label, w, ui.AlignLeft))
 		amounts = append(amounts, ui.PadCell(pair, w, ui.AlignLeft))
+		line := ui.PadCell(label, 14, ui.AlignLeft) + "  " + ui.StyleTrafficPair(m.theme, ui.PadCell(up, 12, ui.AlignRight), ui.PadCell(down, 12, ui.AlignRight))
+		if ui.VisibleWidth(line) > width {
+			stacked = append(stacked, label, pair)
+		} else {
+			stacked = append(stacked, line)
+		}
 	}
-	if ui.VisibleWidth(ui.JoinCells(amounts, 3)) <= width {
-		return []string{ui.JoinCells(headings, 3), ui.JoinCells(amounts, 3)}
+	if line := ui.JoinCells(inline, 3); ui.VisibleWidth(line) <= width {
+		return []string{line}
 	}
-	var rows []string
-	for i, value := range values {
-		up := ui.PadCell("↑ "+ui.FormatBytes(value.Upload), 12, ui.AlignRight)
-		down := ui.PadCell("↓ "+ui.FormatBytes(value.Download), 12, ui.AlignRight)
-		rows = append(rows, m.theme.TableHeader.Render(ui.PadCell(labels[i], 14, ui.AlignLeft))+"  "+ui.StyleTrafficPair(m.theme, up, down))
+	if line := ui.JoinCells(amounts, 3); ui.VisibleWidth(line) <= width {
+		return []string{ui.JoinCells(headings, 3), line}
 	}
-	return rows
+	return stacked
 }
+
 func trend(points []protocol.TrafficPoint, q protocol.TrafficQuery) string {
 	n := max(1, q.Points)
 	// Unix seconds also cover custom ranges longer than time.Duration.

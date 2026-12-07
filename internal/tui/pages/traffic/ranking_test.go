@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -63,5 +64,33 @@ func TestNarrowProcessHeaderKeepsSortDirection(t *testing.T) {
 	m.group, m.sort, m.ascending = "process", "name", true
 	if v := ansi.Strip(m.ranking(5)); !strings.Contains(v, "Process ▲") {
 		t.Fatalf("ascending sort not visible on the compact process header:\n%s", v)
+	}
+}
+
+func TestRanking_MinimumShellShowsLargeAmountsAndProgram(t *testing.T) {
+	m := New(nil, nil)
+	// A 72×22 terminal leaves 58 columns and 20 lines for the page.
+	m.SetSize(58, 20)
+	m.focus, m.focused = focusRows, true
+	m.report.Rows = []protocol.TrafficRow{
+		{Label: "browser.exe", TrafficBytes: protocol.TrafficBytes{Upload: 1 << 50, Download: 2 << 50}},
+		{Label: "worker", TrafficBytes: protocol.TrafficBytes{Upload: math.MaxInt64, Download: math.MaxInt64}},
+	}
+	m.report.Count = len(m.report.Rows)
+	got := strings.Join(strings.Fields(ansi.Strip(m.ranking(8))), " ")
+	for _, want := range []string{"› browser.exe 1.0 PiB 2.0 PiB 3.0 PiB", "worker 8.0 EiB 8.0 EiB 16.0 EiB"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %s", want, got)
+		}
+	}
+}
+
+func TestSmallestTerminalFitsIPv4SourceAndTotals(t *testing.T) {
+	m := New(nil, nil)
+	m.SetSize(58, 20)
+	m.group = "source"
+	m.report.Rows = []protocol.TrafficRow{{Label: "192.168.100.123", TrafficBytes: protocol.TrafficBytes{Download: 1 << 20}}}
+	if v := ansi.Strip(m.ranking(5)); !strings.Contains(v, "192.168.100.123") || !strings.Contains(v, "1.0 MiB") {
+		t.Fatal(v)
 	}
 }

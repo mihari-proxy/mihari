@@ -92,8 +92,12 @@ func New(c Client, factory func() (context.Context, context.CancelFunc)) *Model 
 		navigation: navigation{group: "program", sort: "total", filters: map[string]string{}, labels: map[string]string{}},
 	}
 }
-func (m *Model) ID() ui.PageID  { return ui.PageTraffic }
-func (m *Model) pageLimit() int { return max(1, min(100, m.height-14)) }
+func (m *Model) ID() ui.PageID { return ui.PageTraffic }
+func (m *Model) pageLimit() int {
+	// Two usage borders and four table lines (borders, header and rule).
+	const chrome = 6
+	return max(1, min(100, m.height-len(m.filterLines())-len(m.usageLines(m.displayedQuery()))-chrome))
+}
 
 func (m *Model) SetSize(w, h int) {
 	// The shell supplies the outer pane size and pads the content on each side.
@@ -181,6 +185,7 @@ func (m *Model) invalidate() {
 }
 func (m *Model) load(clear bool) tea.Cmd {
 	m.invalidate()
+	limit := m.pageLimit()
 	if clear {
 		m.err = ""
 		m.loaded = false
@@ -192,7 +197,7 @@ func (m *Model) load(clear bool) tea.Cmd {
 	from, to := bounds(m.preset, time.Now(), m.from, m.to)
 	q := protocol.TrafficQuery{
 		From: from, To: to, Group: m.group, Sort: m.sort, Ascending: m.ascending,
-		Filters: maps.Clone(m.filters), Offset: m.offset, Limit: m.pageLimit(),
+		Filters: maps.Clone(m.filters), Offset: m.offset, Limit: limit,
 		Points: max(1, min(200, m.width-14)), IncludeLAN: m.includeLAN, Outbound: m.outbound,
 	}
 	ctx, cancel := m.contextFor()
@@ -294,12 +299,12 @@ func (m *Model) key(key string) tea.Cmd {
 		if !m.loaded {
 			return nil
 		}
-		step := m.req.Limit
+		step := min(m.req.Limit, m.pageLimit())
 		if key == "pgup" {
 			step = -step
 		}
-		at := m.offset + step
-		if at < 0 || at >= m.report.Count {
+		at := max(0, m.offset+step)
+		if at == m.offset || at >= m.report.Count {
 			return nil
 		}
 		m.offset = at

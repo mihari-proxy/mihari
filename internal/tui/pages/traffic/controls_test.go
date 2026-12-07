@@ -43,3 +43,18 @@ func TestDateFormMarksEditingFieldAndKeepsBothValues(t *testing.T) {
 		}
 	}
 }
+
+func TestFilterStripUsesFullWidthAndWrapsWholeControls(t *testing.T) {
+	m := New(nil, nil)
+	first := "Filters [Range: Today] [ ] Include LAN"
+	m.SetSize(ui.VisibleWidth(first)+2, 24)
+	lines := m.controls()
+	if got := ansi.Strip(lines[0]); got != first {
+		t.Fatalf("first line = %q, want %q", got, first)
+	}
+	for _, line := range lines[1:] {
+		if !strings.HasPrefix(ansi.Strip(line), "  [") || ui.VisibleWidth(line) > m.width {
+			t.Fatalf("bad continuation %q", line)
+		}
+	}
+}

@@ -124,15 +124,16 @@ func TestResizeKeepsSelectedAbsoluteRankAndBoundsStaleRows(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("missing resized query")
 	}
-	if m.req.Offset != 30 || m.req.Limit != 6 || m.row != 5 || m.report.Rows[5].Key != "35" {
+	if m.req.Offset+m.row != 35 || m.req.Limit != m.pageLimit() || m.report.Rows[m.row].Key != "35" {
 		t.Fatalf("lost selected rank: %+v, %d", m.req, m.row)
 	}
 	_, _ = m.Update(response{generation: m.generation, err: errors.New("query failed")})
 	if v := m.View(); strings.Count(v, "\n")+1 > 20 || !strings.Contains(v, "Program 35") || !strings.Contains(v, "query failed") {
 		t.Fatal(v)
 	}
+	nextOffset := m.req.Offset + min(m.req.Limit, m.pageLimit())
 	_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
-	if cmd == nil || m.req.Offset != 36 {
+	if cmd == nil || m.req.Offset != nextOffset {
 		t.Fatalf("paging after resize: %+v", m.req)
 	}
 }

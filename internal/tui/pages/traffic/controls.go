@@ -7,7 +7,7 @@ import (
 	"github.com/mihari-proxy/mihari/internal/tui/ui"
 )
 
-// controls lays out whole controls in keyboard order in the section body.
+// controls wraps whole controls in keyboard order beneath the traffic summary.
 func (m *Model) controls() []string {
 	lan := "[ ] Include LAN"
 	if m.includeLAN {
@@ -31,23 +31,21 @@ func (m *Model) controls() []string {
 		"[Group: " + groupNames[m.group] + "]",
 		"[Sort: " + sortNames[m.sort] + " " + direction + "]",
 	}
-	width := max(1, m.width-4)
-	const gap = "  "
+	width := max(1, m.width)
+	line := m.theme.Title.Render(ui.TruncateVisible("Filters", width))
+	indent := strings.Repeat(" ", min(2, width-1))
 	var lines []string
-	start, used := 0, 0
-	for i := range items {
-		items[i] = ui.TruncateVisible(items[i], width)
-		w := ui.VisibleWidth(items[i])
-		if i > start && used+len(gap)+w > width {
-			lines = append(lines, ui.RenderControlStrip(m.theme, items[start:i], m.focus-start, m.focused && m.focus <= focusSort, gap))
-			start, used = i, 0
+	for i, item := range items {
+		separator := " "
+		if ui.VisibleWidth(line)+1+ui.VisibleWidth(item) > width {
+			lines = append(lines, line)
+			line, separator = indent, ""
 		}
-		if i > start {
-			used += len(gap)
-		}
-		used += w
+		item = ui.TruncateVisible(item, width-ui.VisibleWidth(line)-len(separator))
+		focused := m.focused && m.focus <= focusSort
+		line += separator + ui.RenderControlStrip(m.theme, []string{item}, m.focus-i, focused, "")
 	}
-	return append(lines, ui.RenderControlStrip(m.theme, items[start:], m.focus-start, m.focused && m.focus <= focusSort, gap))
+	return append(lines, line)
 }
 
 func (m *Model) rangeForm() string {

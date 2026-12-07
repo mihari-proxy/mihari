@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"fmt"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mihari-proxy/mihari/internal/tui/ui"
 	"strings"
@@ -29,7 +30,7 @@ func TestTrendDistinguishesStoppedFromSamplingGaps(t *testing.T) {
 	}
 }
 
-func TestStatsCompactRankingLeadsUsageAndFitsTotals(t *testing.T) {
+func TestStatsCompactUsageAndFiltersLeadRanking(t *testing.T) {
 	m := New(nil, nil)
 	m.SetSize(58, 20) // Content pane in a 72×22 terminal.
 	m.loaded = true
@@ -39,8 +40,8 @@ func TestStatsCompactRankingLeadsUsageAndFitsTotals(t *testing.T) {
 		Filtered: protocol.TrafficBytes{Upload: 20 << 20, Download: 200 << 20},
 	}
 	v := ansi.Strip(m.View())
-	if controls, row, usage := strings.Index(v, "Controls"), strings.Index(v, "browser"), strings.Index(v, "Filtered"); controls < 0 || row < controls || usage < row {
-		t.Fatalf("expected controls, ranking, then usage:\n%s", v)
+	if controls, row, usage := strings.Index(v, "Filters"), strings.Index(v, "browser"), strings.Index(v, "Filtered"); usage < 0 || controls < usage || row < controls {
+		t.Fatalf("expected usage, filters, then ranking:\n%s", v)
 	}
 	for _, want := range []string{"200.0 MiB", "300.0 MiB", "Collecting", "No samples yet"} {
 		if !strings.Contains(v, want) {
@@ -85,5 +86,20 @@ func TestStatsCompactKeepsDrillAndWarningsWithFocusedRow(t *testing.T) {
 	}
 	if lines := strings.Count(view, "\n") + 1; lines > 20 {
 		t.Fatalf("%d lines exceed pane:\n%s", lines, view)
+	}
+}
+
+func TestStatsFillsAvailableRowsInWideTerminal(t *testing.T) {
+	m := New(nil, nil)
+	m.SetSize(104, 30)
+	m.loaded = true
+	m.report.Count = 100
+	for i := range m.pageLimit() {
+		m.report.Rows = append(m.report.Rows, protocol.TrafficRow{Label: fmt.Sprintf("program-%d", i)})
+	}
+	view := ansi.Strip(m.View())
+	lines := strings.Split(view, "\n")
+	if len(lines) != 30 || !strings.Contains(lines[len(lines)-2], "program-") {
+		t.Fatalf("ranking leaves unused terminal rows (%d/30):\n%s", len(lines), view)
 	}
 }
