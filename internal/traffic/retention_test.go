@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"net/netip"
 	"path/filepath"
 	"testing"
 	"time"
@@ -146,20 +147,20 @@ func TestRetention_DelayedSnapshotAfterMidnightPrune(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	scope := Scope{PID: 1, Started: at.Add(-time.Hour), ObservedAt: at}
+	scope := Scope{PID: 1, Started: at.Add(-time.Hour), ObservedAt: at, Networks: []netip.Prefix{netip.MustParsePrefix("192.168.1.0/24")}}
 	c.a.observe(at.Add(-time.Second), scope, mihomo.Connections{}, &c.pending)
 	c.prune(t.Context(), finish, true)
 	c.sampleCancel = func() {}
-	snap := mihomo.Connections{UploadTotal: 100, Connections: []mihomo.Connection{{ID: "late", Start: at, Upload: 100}}}
+	snap := mihomo.Connections{UploadTotal: 100, Connections: []mihomo.Connection{{ID: "late", Start: at, Upload: 100, Metadata: mihomo.ConnectionMetadata{SourceIP: "192.168.1.10", Process: "client"}}}}
 	c.accept(t.Context(), sample{scope: scope, data: snap, finished: finish})
 	if !c.seen.Equal(at) || !c.lastFinish.Equal(finish) {
 		t.Errorf("sample time %v, scheduling finish %v", c.seen, c.lastFinish)
 	}
-	query := protocol.TrafficQuery{Group: "program", Outbound: "all", Sort: "total", From: at, To: finish}
+	query := protocol.TrafficQuery{Group: "program", IncludeLAN: true, Outbound: "all", Sort: "total", From: at, To: finish}
 	verify := func(label string) {
 		t.Helper()
 		r, err := c.query(t.Context(), query)
-		if err != nil || !r.Earliest.IsZero() || r.Core.Upload != 0 || len(r.Trend) != 0 || len(c.pending.Connections) != 0 {
+		if err != nil || !r.Earliest.IsZero() || r.Core.Upload != 0 || r.Filtered.Upload != 0 || r.Count != 0 || len(r.Trend) != 0 || len(c.pending.Connections) != 0 {
 			t.Fatalf("%s contains expired snapshot %+v, %v", label, r, err)
 		}
 	}

@@ -13,12 +13,13 @@ import (
 )
 
 type rankDetail struct {
-	row        protocol.TrafficRow
-	query      protocol.TrafficQuery
-	report     protocol.TrafficReport
-	err        string
-	cursor     int
-	connection *connections.Detail
+	row             protocol.TrafficRow
+	query           protocol.TrafficQuery
+	report          protocol.TrafficReport
+	err             string
+	cursor          int
+	connectionLimit int // Remember a reduced page size only for sampled connections.
+	connection      *connections.Detail
 }
 
 // DetailOpen reports whether a ranking detail owns the keyboard.
@@ -33,10 +34,12 @@ func (m *Model) drill() tea.Cmd {
 	q := m.reportedQuery
 	q.Filters = map[string]string{m.group: row.Key}
 	q.Group, q.Sort, q.Ascending, q.Search = "connection", "total", false, ""
-	q.Points, q.Offset, q.Limit = 1, 0, min(100, max(1, m.height-9))
+	q.Points, q.Offset, q.Limit = 1, 0, m.detailPageSize()
 	m.detail = &rankDetail{row: row, query: q}
 	return m.loadDetail()
 }
+func (m *Model) detailPageSize() int { return min(100, max(1, m.height-9)) }
+
 func (m *Model) loadDetail() tea.Cmd {
 	m.invalidate()
 	m.detail.report = protocol.TrafficReport{}
@@ -49,6 +52,7 @@ func (m *Model) detailResult(v response) tea.Cmd {
 		if d.query.Group == "connection" && d.query.Limit > 1 && errors.Is(v.err, controlclient.ErrTrafficPageTooLarge) {
 			rank := d.query.Offset + d.cursor
 			d.query.Limit = max(1, d.query.Limit/2)
+			d.connectionLimit = d.query.Limit
 			d.cursor = rank % d.query.Limit
 			d.query.Offset = rank - d.cursor
 			return m.loadDetail()
@@ -101,6 +105,10 @@ func (m *Model) detailKey(msg tea.Msg) tea.Cmd {
 				d.query.Group = groups[(i+step+len(groups))%len(groups)]
 				break
 			}
+		}
+		d.query.Limit = m.detailPageSize()
+		if d.query.Group == "connection" && d.connectionLimit > 0 {
+			d.query.Limit = min(d.query.Limit, d.connectionLimit)
 		}
 		d.query.Offset, d.cursor = 0, 0
 		return m.loadDetail()

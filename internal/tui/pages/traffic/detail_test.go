@@ -205,4 +205,13 @@ func TestOversizedConnectionPagesShrinkWithoutLosingRank(t *testing.T) {
 	if cmd != nil || m.loading || m.detail.err == "" {
 		t.Fatal("single record triggered another automatic query")
 	}
+	// A large Connections page must not reduce the page size for small aggregate rows.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if m.detail.query.Group != "process" || m.detail.query.Limit != 23 {
+		t.Fatalf("process page inherited the oversized-connection limit: %+v", m.detail.query)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	if m.detail.query.Limit != 1 {
+		t.Fatalf("lost the working connection page size: %+v", m.detail.query)
+	}
 }
