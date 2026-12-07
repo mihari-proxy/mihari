@@ -845,7 +845,7 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return model.dispatchPage(message)
 	}
 	name := key.String()
-	if page, ok := model.pages[model.active].(*trafficpage.Model); ok && (page.Editing() || page.MenuOpen()) {
+	if page, ok := model.pages[model.active].(*trafficpage.Model); ok && (page.Editing() || page.MenuOpen() || page.DetailOpen()) {
 		if Classify(model.width, model.height) == ui.TooSmall && name != "esc" {
 			return model, nil
 		}
@@ -1982,6 +1982,8 @@ func (model Model) View() tea.View {
 		content = status + "\n" + strings.TrimRight(main, "\n") + "\n" + model.theme.Footer.Width(model.width).MaxWidth(model.width).Render(footer)
 		if stats, ok := page.(*trafficpage.Model); ok && stats.Editing() {
 			content = ui.CenterOverlay(model.theme, content, stats.RangeDialog(model.width), model.width, model.height)
+		} else if ok && stats.DetailOpen() {
+			content = stats.OverlayDetails(content, model.width, model.height)
 		}
 	}
 	view := tea.NewView(content)

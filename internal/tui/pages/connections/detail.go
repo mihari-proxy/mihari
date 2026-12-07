@@ -2,7 +2,9 @@ package connections
 
 import (
 	"fmt"
+	"github.com/mihari-proxy/mihari/internal/diagnostics"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	lipgloss "charm.land/lipgloss/v2"
@@ -14,6 +16,8 @@ import (
 // Detail presents one observed connection without changing its runtime state.
 type Detail struct {
 	connection protocol.Connection
+	sampled    bool
+	observed   time.Time
 	closed     bool
 	paused     bool
 	scroll     int
@@ -27,6 +31,23 @@ type Detail struct {
 // NewDetail retains a copy of the connection for the detail view.
 func NewDetail(connection protocol.Connection, closed bool) *Detail {
 	return &Detail{connection: cloneConnection(connection), closed: closed}
+}
+
+// NewSampledDetail captures the last recorded observation for historical inspection.
+func NewSampledDetail(c protocol.Connection, at time.Time) *Detail {
+	d := NewDetail(c, false)
+	// Connection metadata is displayed as terminal text, including provider-controlled names.
+	m := &d.connection.Metadata
+	for _, field := range []*string{&d.connection.ID, &d.connection.Rule, &d.connection.RulePay, &m.Process, &m.ProcessPath, &m.Host, &m.SniffHost, &m.SourceIP, &m.SourcePort, &m.DestinationIP, &m.DestinationPort, &m.RemoteDestination, &m.Network, &m.Type, &m.InboundName, &m.InboundUser} {
+		*field = diagnostics.EscapeTerminal(*field)
+	}
+	for i, v := range d.connection.Chains {
+		d.connection.Chains[i] = diagnostics.EscapeTerminal(v)
+	}
+	d.observed = at
+	d.sampled = true
+	d.geoIPReady = true
+	return d
 }
 
 // Update handles local scrolling and reports when the user closes the detail.
@@ -87,6 +108,9 @@ func (d *Detail) layout() detailLayout {
 	if d.closed {
 		state = theme.Muted.Render("○ " + ui.ConnectionsClosedLabel)
 	}
+	if d.sampled {
+		state = theme.Info.Render("Last observed · " + detailTime(d.observed))
+	}
 	if d.paused {
 		state += theme.Warning.Render(" · Paused")
 	}
@@ -108,6 +132,15 @@ func (d *Detail) clampScroll() {
 
 // View renders a bounded, centered single-page connection detail.
 func (d *Detail) View(width, height int) string {
+	panel := d.Panel(width, height)
+	if width < 18 || height < 7 {
+		return panel
+	}
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, panel)
+}
+
+// Panel renders the bounded foreground for a connection detail overlay.
+func (d *Detail) Panel(width, height int) string {
 	d.SetSize(width, height)
 	if width <= 0 || height <= 0 {
 		return ""
@@ -123,8 +156,7 @@ func (d *Detail) View(width, height int) string {
 		position := fmt.Sprintf("%d–%d / %d", d.scroll+1, end, len(layout.lines))
 		body += "\n" + theme.Muted.Render(ansi.Truncate(position, layout.outer-4, ""))
 	}
-	panel := ui.RenderBorderedSection(theme, ui.ConnectionDetailsTitle, body, layout.outer-2)
-	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, panel)
+	return ui.RenderBorderedSection(theme, ui.ConnectionDetailsTitle, body, layout.outer-2)
 }
 
 // value uses the shared missing-value marker without changing nonempty text.

@@ -92,3 +92,56 @@ func TestStatsFilterMenuOwnsShellShortcuts(t *testing.T) {
 		t.Fatal("Esc did not restore Stats navigation")
 	}
 }
+
+type statsDetailFixture struct{ settingsTestClient }
+
+func (statsDetailFixture) TrafficHistory(_ context.Context, q protocol.TrafficQuery) (protocol.TrafficReport, error) {
+	r := protocol.TrafficReport{Count: 1}
+	if q.Group == "connection" {
+		r.Connections = []protocol.TrafficConnection{{Connection: protocol.Connection{ID: "sample-1", Metadata: protocol.ConnectionMetadata{Host: "example.test"}}}}
+	} else {
+		r.Rows = []protocol.TrafficRow{{Key: "browser", Label: "browser"}}
+	}
+	return r, nil
+}
+
+func TestStatsKeyboardOpensGrayscaleDetailsAndRestoresRanking(t *testing.T) {
+	m := goldenModel(t, ui.PageTraffic, 110, 32)
+	p := trafficpage.New(&statsDetailFixture{}, func() (context.Context, context.CancelFunc) { return context.WithCancel(t.Context()) })
+	m.pages[ui.PageTraffic] = p
+	m.resizePages()
+	deliver := func(msg tea.Msg) tea.Cmd { v, cmd := m.Update(msg); m = v.(Model); return cmd }
+	deliver(p.SetActive(true)())
+	m.focus = ui.Focus{Area: ui.FocusContent, Page: ui.PageTraffic}
+	p.SetContentFocused(true)
+	for range 7 {
+		deliver(tea.KeyPressMsg{Code: tea.KeyTab})
+	}
+	open := deliver(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if open == nil || !p.DetailOpen() {
+		t.Fatal("Enter did not open ranking details")
+	}
+	deliver(open())
+	first := m.View().Content
+	if !strings.Contains(strings.Split(first, "\n")[0], "38;5;245") || !strings.Contains(ansi.Strip(first), "Program details") {
+		t.Fatal(ansi.Strip(first))
+	}
+	deliver(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Last observed") || !strings.Contains(view, ui.ConnectionDetailsTitle) {
+		t.Fatal(view)
+	}
+	for _, k := range []tea.KeyPressMsg{{Code: '5', Text: "5"}, {Code: 'f', Mod: tea.ModCtrl}, {Code: tea.KeyF4}} {
+		deliver(k)
+	}
+	if m.active != ui.PageTraffic || m.pageSettings != nil || !p.DetailOpen() {
+		t.Fatal("shortcut escaped the dialog")
+	}
+	deliver(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if got := m.View().Content; got != first {
+		t.Fatal("closing connection did not restore group details")
+	}
+	deliver(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if p.DetailOpen() || m.focus.Area != ui.FocusContent || !strings.Contains(ansi.Strip(m.View().Content), "Programs") {
+		t.Fatal("closing group details lost parent")
+	}
+}

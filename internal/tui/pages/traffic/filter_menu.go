@@ -54,11 +54,7 @@ func (m *Model) openFilterMenu() {
 	case focusOutbound:
 		menu.options = []menuOption{{"Proxy", "proxy"}, {"Direct", "direct"}, {"All", "all"}}
 	case focusGroup:
-		choices := groups
-		if _, ok := m.filters["program"]; ok {
-			choices = []string{"node", "process", "source", "egress"}
-		}
-		for _, v := range choices {
+		for _, v := range groups {
 			menu.options = append(menu.options, menuOption{groupNames[v], v})
 		}
 	case focusSort:

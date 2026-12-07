@@ -89,6 +89,9 @@ func (d *Detail) trafficView(width int) string {
 		columnWidth = (width - 4) / 2
 	}
 	column := func(title, totalLabel, rate, total string, style lipgloss.Style) string {
+		if d.sampled {
+			return style.Render(ansi.Hardwrap(title, columnWidth, true)) + "\n" + detailFieldColumns(totalLabel, style.Render(total), columnWidth, 12)
+		}
 		return style.Render(ansi.Hardwrap(title, columnWidth, true)) + "\n" +
 			detailFieldColumns(rateLabel, style.Render(rate), columnWidth, 12) + "\n" +
 			detailFieldColumns(totalLabel, style.Render(total), columnWidth, 12)

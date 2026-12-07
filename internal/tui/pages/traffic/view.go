@@ -60,23 +60,7 @@ func (m *Model) displayedQuery() protocol.TrafficQuery {
 }
 
 func (m *Model) filterLines() []string {
-	controls := m.controls()
-	if len(m.stack) > 0 {
-		const sep = "  ›  "
-		part := max(1, (m.width-4-(len(m.stack)-1)*ui.VisibleWidth(sep))/len(m.stack))
-		var crumbs []string
-		for _, step := range m.stack {
-			group := groupNames[step.group]
-			label := m.labels[step.group]
-			if part < len(group)+10 {
-				crumbs = append(crumbs, rankingLabel(step.group, label, part))
-			} else {
-				crumbs = append(crumbs, group+" "+rankingLabel(step.group, label, part-len(group)-1))
-			}
-		}
-		controls = append(controls, m.theme.Info.Render(strings.Join(crumbs, sep)))
-	}
-	return append(controls, m.searchBar())
+	return append(m.controls(), m.searchBar())
 }
 
 // summaryLayout reserves space for the active ranking even when a refresh

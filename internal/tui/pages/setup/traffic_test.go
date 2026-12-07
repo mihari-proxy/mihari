@@ -16,7 +16,7 @@ func TestSetupTrafficReview_DefaultAndToggle(t *testing.T) {
 	m.setupTargetAvailable = true
 	m.Update(onboardingResultMsg{status: protocol.OnboardingStatus{TrafficChoice: &yes}})
 	m.step = stepReview
-	if !strings.Contains(m.View(), "[x] Record traffic history") {
+	if view := m.View(); !strings.Contains(view, "[x] Record traffic history") || !strings.Contains(view, "Sampling default: 1s") {
 		t.Fatalf("review %s", m.View())
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeySpace})

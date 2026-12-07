@@ -22,12 +22,15 @@ func TestTrafficPageSettingsEditAndConfirm(t *testing.T) {
 	d.key("down")
 	d.key("space")
 	d.key("down")
+	if got := d.trafficValue(1); got != "< 1 >" {
+		t.Fatalf("default interval shown = %q", got)
+	}
 	d.key("right")
 	d.key("down")
 	d.key("enter")
 	d.key("7")
 	d.key("enter")
-	want := protocol.TrafficPreferences{Enabled: false, IntervalSeconds: 15, RetentionDays: 7}
+	want := protocol.TrafficPreferences{Enabled: false, IntervalSeconds: 5, RetentionDays: 7}
 	if d.draftTraffic != want {
 		t.Fatalf("edited draft=%+v want=%+v", d.draftTraffic, want)
 	}

@@ -95,7 +95,7 @@ func TestTrafficHistory_IPCStopDrainsAttributionAndPreservesSQLite(t *testing.T)
 				case i >= numConnections-4:
 					path = "/synthetic/tool-suite/bin/updater"
 				}
-				c := mihomo.Connection{ID: strconv.Itoa(i), Start: time.Now(), Download: 5, Chains: []string{"node", "group"}, Metadata: mihomo.ConnectionMetadata{Network: "tcp", SourceIP: "127.0.0.1", SourcePort: strconv.Itoa(21000 + i), ProcessPath: path}}
+				c := mihomo.Connection{ID: strconv.Itoa(i), Start: time.Now(), Download: 5, Rule: "Domain", RulePay: "sample.test", Chains: []string{"node", "group"}, Metadata: mihomo.ConnectionMetadata{Network: "tcp", SourceIP: "127.0.0.1", SourcePort: strconv.Itoa(21000 + i), Host: "sample.test", ProcessPath: path}}
 				snap.Connections = append(snap.Connections, c)
 			}
 			snap.DownloadTotal += numConnections*5 + 50 // Includes unobserved short connections.
@@ -258,6 +258,20 @@ func TestTrafficHistory_IPCStopDrainsAttributionAndPreservesSQLite(t *testing.T)
 			if report.Filtered != original.Filtered || report.Core != original.Core || report.UnknownSource != original.UnknownSource || !slices.Equal(report.Trend, original.Trend) {
 				t.Fatalf("search changed summary or trend: %+v; before: %+v", report, original)
 			}
+		}
+	})
+	t.Run("sampled connection details after daemon restart", func(t *testing.T) {
+		query := q
+		query.Group = "connection"
+		query.Filters = map[string]string{"program": "path:/synthetic/tool-suite/bin/helper"}
+		report, err := c.TrafficHistory(ctx, query)
+		if err != nil || report.Count != 1 || len(report.Connections) != 1 {
+			t.Fatalf("persisted connection count %d, err %v", report.Count, err)
+		}
+		item := report.Connections[0]
+		conn := item.Connection
+		if item.Download != 5 || conn.ID != "129" || conn.Download != 5 || conn.Metadata.Host != "sample.test" || conn.RulePay != "sample.test" || !slices.Equal(conn.Chains, []string{"node", "group"}) || !item.LastObserved.Equal(preview.LastSample) {
+			t.Fatalf("unexpected historical connection: %+v", item)
 		}
 	})
 	if got := reads.Load(); got != 2 {

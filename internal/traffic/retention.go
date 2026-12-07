@@ -17,6 +17,11 @@ func (b *batch) discardBefore(cutoff int64) {
 			delete(b.Facts, k)
 		}
 	}
+	for k := range b.Connections {
+		if k.Minute < cutoff {
+			delete(b.Connections, k)
+		}
+	}
 	for m := range b.Core {
 		if m < cutoff {
 			delete(b.Core, m)

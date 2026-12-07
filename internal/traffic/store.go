@@ -55,6 +55,9 @@ func openHistory(path string) (*history, error) {
  CREATE TABLE IF NOT EXISTS usage (` + usageColumns + `);
  CREATE INDEX IF NOT EXISTS usage_minute ON usage(minute);
  CREATE INDEX IF NOT EXISTS usage_pending ON usage(pending) WHERE pending<>'';
+ CREATE TABLE IF NOT EXISTS connection_usage (` + connectionColumns + `);
+ CREATE INDEX IF NOT EXISTS connection_minute ON connection_usage(minute);
+ CREATE INDEX IF NOT EXISTS connection_pending ON connection_usage(pending) WHERE pending<>'';
  CREATE TABLE IF NOT EXISTS counters (` + counterColumns + `);
  CREATE INDEX IF NOT EXISTS counters_minute ON counters(minute);
  CREATE TABLE IF NOT EXISTS progress (id INTEGER PRIMARY KEY CHECK(id=1), batch TEXT, seen INTEGER, saved INTEGER);
@@ -148,6 +151,9 @@ func (h *history) save(ctx context.Context, id string, b batch, stamp time.Time)
 	if saved == id {
 		return nil
 	}
+	if err = writeConnections(ctx, tx, b, false); err != nil {
+		return fmt.Errorf("write sampled connections: %w", err)
+	}
 	if err = insertBatch(ctx, tx, b, false); err != nil {
 		return fmt.Errorf("write usage: %w", err)
 	}
@@ -184,7 +190,7 @@ func (h *history) prune(ctx context.Context, now time.Time, days int) (resultErr
 	if _, err = tx.ExecContext(ctx, "UPDATE gaps SET lo=? WHERE lo<?", cutoff, cutoff); err != nil {
 		return err
 	}
-	for _, table := range []string{"usage", "counters"} {
+	for _, table := range []string{"usage", "counters", "connection_usage"} {
 		if _, err = tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE minute<?", cutoff); err != nil {
 			return err
 		}

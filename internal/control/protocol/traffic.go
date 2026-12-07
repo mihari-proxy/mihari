@@ -6,7 +6,7 @@ import "time"
 const MaxTrafficRetentionDays = 1_000_000
 
 // TrafficIntervals returns the supported observation intervals in seconds.
-func TrafficIntervals() [3]int { return [3]int{5, 15, 30} }
+func TrafficIntervals() [4]int { return [4]int{1, 5, 15, 30} }
 
 // ValidTrafficRetention checks the inclusive range for local calendar days.
 func ValidTrafficRetention(days int) bool { return days >= 1 && days <= MaxTrafficRetentionDays }
@@ -53,6 +53,14 @@ type TrafficRow struct {
 	TrafficBytes
 }
 
+// TrafficConnection carries the latest matching snapshot and the bytes attributable
+// to this connection within the selected minutes and dimensions.
+type TrafficConnection struct {
+	Connection   Connection `json:"connection"`
+	LastObserved time.Time  `json:"last_observed"`
+	TrafficBytes
+}
+
 // TrafficPoint is one display bucket. Minute is its start in Unix seconds on a minute boundary.
 // A gap can coexist with observed bytes.
 type TrafficPoint struct {
@@ -64,17 +72,18 @@ type TrafficPoint struct {
 
 // TrafficReport contains whole-core counters alongside the separately filtered usage.
 type TrafficReport struct {
-	Schema        string         `json:"schema"`
-	Enabled       bool           `json:"enabled"`
-	LastSample    time.Time      `json:"last_sample,omitzero"`
-	LastSaved     time.Time      `json:"last_saved,omitzero"`
-	Earliest      time.Time      `json:"earliest,omitzero"`
-	SaveError     string         `json:"save_error,omitempty"`
-	SampleError   string         `json:"sample_error,omitempty"`
-	Core          TrafficBytes   `json:"core"`
-	Filtered      TrafficBytes   `json:"filtered"`
-	UnknownSource TrafficBytes   `json:"unknown_source"`
-	Rows          []TrafficRow   `json:"rows"`
-	Count         int            `json:"count"`
-	Trend         []TrafficPoint `json:"trend"`
+	Schema        string              `json:"schema"`
+	Enabled       bool                `json:"enabled"`
+	LastSample    time.Time           `json:"last_sample,omitzero"`
+	LastSaved     time.Time           `json:"last_saved,omitzero"`
+	Earliest      time.Time           `json:"earliest,omitzero"`
+	SaveError     string              `json:"save_error,omitempty"`
+	SampleError   string              `json:"sample_error,omitempty"`
+	Core          TrafficBytes        `json:"core"`
+	Filtered      TrafficBytes        `json:"filtered"`
+	UnknownSource TrafficBytes        `json:"unknown_source"`
+	Rows          []TrafficRow        `json:"rows"`
+	Count         int                 `json:"count"`
+	Connections   []TrafficConnection `json:"connections,omitempty"`
+	Trend         []TrafficPoint      `json:"trend"`
 }

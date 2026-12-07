@@ -41,7 +41,7 @@ func validate(q protocol.TrafficQuery) (protocol.TrafficQuery, error) {
 		q.Offset < 0 || q.Limit < 1 || q.Limit > 200 || q.Points < 1 || q.Points > 500 {
 		return q, ErrQuery
 	}
-	if _, ok := groups[q.Group]; !ok {
+	if _, ok := groups[q.Group]; !ok && q.Group != "connection" {
 		return q, ErrQuery
 	}
 	switch q.Sort {
@@ -100,7 +100,17 @@ func (h *history) report(ctx context.Context, q protocol.TrafficQuery, overlays 
 	if err != nil {
 		return out, err
 	}
+	if q.Group == "connection" {
+		if _, err = tx.ExecContext(ctx, "CREATE TEMP TABLE preview_connections ("+connectionColumns+")"); err != nil {
+			return out, err
+		}
+	}
 	for _, pending := range overlays {
+		if q.Group == "connection" {
+			if err = writeConnections(ctx, tx, pending, true); err != nil {
+				return out, err
+			}
+		}
 		if err = insertBatch(ctx, tx, pending, true); err != nil {
 			return out, err
 		}
@@ -143,6 +153,12 @@ func (h *history) report(ctx context.Context, q protocol.TrafficQuery, overlays 
 		scope = "kind IN ('local','lan')"
 	}
 	where = " FROM observed WHERE " + scope + " AND " + where
+	if q.Group == "connection" {
+		if err := readConnections(ctx, tx, q, where, args, &out); err != nil {
+			return out, err
+		}
+		return out, nil
+	}
 	if err := readRanking(ctx, tx, q, where, args, &out); err != nil {
 		return out, err
 	}

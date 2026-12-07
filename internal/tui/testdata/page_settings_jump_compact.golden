@@ -13,7 +13,7 @@
   │    Logs         │     No settings available yet                  │
   │    Subs         │   ▾ Stats ───────────────────────────────────  │
   │    Web GUI      │     Collect traffic history               [ ]  │
-  │    System       │     Sample interval (seconds)           < 5 >  │
+  │    System       │     Sample interval (seconds)           < 1 >  │
   │                                                                  │
   │                                         [Cancel]  [Save] Ctrl+S  │
   │  Tab area  ↑/↓ move  Enter select                                │

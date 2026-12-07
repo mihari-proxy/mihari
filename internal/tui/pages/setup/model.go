@@ -849,7 +849,7 @@ func (m *Model) View() string {
 			if m.trafficChoice {
 				mark = "[x]"
 			}
-			lines = append(lines, mark+" Record traffic history (Space to toggle)", "Local users who can manage this instance can view its history.")
+			lines = append(lines, fmt.Sprintf("%s Record traffic history (Space to toggle) · Sampling default: %ds", mark, protocol.DefaultTrafficPreferences().IntervalSeconds), "Local users who can manage this instance can view its history.")
 		}
 	}
 	if m.width > 0 {

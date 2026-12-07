@@ -104,19 +104,21 @@ func TestSearchFollowsRankingLevelAndResetsWithOwner(t *testing.T) {
 	runQuery(cmd, "program", "foo界")
 	key(tea.KeyDown) // header
 	key(tea.KeyDown) // first matching row
-	runQuery(key(tea.KeyEnter), "node", "")
+	runQuery(key(tea.KeyEnter), "connection", "")
 	if _, cmd := m.Update(obsolete()); cmd != nil {
 		t.Fatal("parent debounce crossed drill")
 	}
-	row := m.stack[0].selected
+	row := m.selected
 	runQuery(key(tea.KeyEscape), "program", "foo界")
 	if m.focus != focusRows || m.report.Rows[m.row].Key != row {
 		t.Fatal("lost original ranking selection")
 	}
 
 	m.FocusSearch()
-	key(tea.KeyUp)   // sort
-	key(tea.KeyLeft) // group
+	key(tea.KeyUp) // Range
+	for range 3 {
+		key(tea.KeyRight)
+	} // Group
 	key(tea.KeyEnter)
 	key(tea.KeyDown)
 	runQuery(key(tea.KeyEnter), "node", "foo界")

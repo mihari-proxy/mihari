@@ -52,3 +52,15 @@ func TestStatisticsSnapshot_InvalidTailDiscardsSnapshot(t *testing.T) {
 		t.Fatalf("partial or successful sample %+v %v", snapshot, err)
 	}
 }
+
+func TestStatisticsSnapshot_PreservesSampledConnectionDetails(t *testing.T) {
+	var snapshot statisticsSnapshot
+	err := snapshot.read(strings.NewReader(`{"uploadTotal":0,"downloadTotal":0,"connections":[{"id":"short","rule":"Domain","rulePayload":"example.test","metadata":{"host":"example.test","sniffHost":"cdn.example.test","remoteDestination":"203.0.113.1:443"}}]}`))
+	if err != nil || len(snapshot.Connections) != 1 {
+		t.Fatalf("sample: %+v, %v", snapshot, err)
+	}
+	c := snapshot.Connections[0]
+	if c.Rule != "Domain" || c.RulePay != "example.test" || c.Metadata.Host != "example.test" || c.Metadata.SniffHost != "cdn.example.test" || c.Metadata.RemoteDestination != "203.0.113.1:443" {
+		t.Fatalf("missing sampled detail: %+v", c)
+	}
+}

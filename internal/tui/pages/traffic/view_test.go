@@ -58,15 +58,12 @@ func TestStatsCompactUsageAndFiltersLeadRanking(t *testing.T) {
 	}
 }
 
-func TestStatsCompactKeepsDrillAndWarningsWithFocusedRow(t *testing.T) {
+func TestStatsCompactKeepsWarningsWithFocusedRow(t *testing.T) {
 	m := New(nil, nil)
 	m.SetSize(58, 20)
 	m.loaded, m.focused = true, true
 	m.group, m.preset, m.sort = "process", "Last month", "download"
 	m.focus, m.row = focusRows, 2
-	m.stack = []navigation{{group: "program"}, {group: "node"}}
-	m.labels = map[string]string{"program": "/Applications/LongBrowserBundle.app/Contents/MacOS/browser", "node": "Tokyo"}
-	m.filters = m.labels
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local)
 	m.reportedQuery = protocol.TrafficQuery{From: start, To: start.AddDate(0, 1, 0), Points: 45}
 	bytes := protocol.TrafficBytes{Upload: 250 << 20, Download: 400 << 20}
@@ -79,7 +76,7 @@ func TestStatsCompactKeepsDrillAndWarningsWithFocusedRow(t *testing.T) {
 	}
 	m.err = "refresh failed"
 	view := ansi.Strip(m.View())
-	for _, want := range []string{"browser", "Tokyo", "› pid 3", "3/3", "Collection stopped", "Data as of 2026-12-01 00:00:00", "History available from", "Last saved", "disk full", "Sampling gap", "refresh failed", "! gap", "× stopped"} {
+	for _, want := range []string{"› pid 3", "3/3", "Collection stopped", "Data as of 2026-12-01 00:00:00", "History available from", "Last saved", "disk full", "Sampling gap", "refresh failed", "! gap", "× stopped"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("missing %q from compact view:\n%s", want, view)
 		}

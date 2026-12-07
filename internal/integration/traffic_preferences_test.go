@@ -52,6 +52,7 @@ func TestTrafficPreferences_SetupAndSubsequentEdits(t *testing.T) {
 	p, err := c.TUIPreferences(ctx)
 	want := protocol.DefaultTrafficPreferences()
 	want.Enabled = true
+	want.IntervalSeconds = 1
 	if err != nil || p.EffectiveTraffic() != want {
 		t.Fatalf("restarted settings: %+v %v", p, err)
 	}
