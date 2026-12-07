@@ -18,6 +18,8 @@ const (
 )
 
 const (
+	// ModeTrafficFilter identifies an open Stats filter dropdown.
+	ModeTrafficFilter = "traffic-filter"
 	// ModeTrafficRange identifies the custom date editor on the Stats page.
 	ModeTrafficRange = "traffic-range"
 	// ModeSearch is the in-page filter field on searchable pages.
@@ -102,7 +104,12 @@ func Catalog() []KeyBinding {
 		{Keys: []string{"/"}, Display: "/", Label: "search the ranking from page content", Footer: "/ search · Ctrl+F", Scope: ScopePage, Page: PageTraffic},
 		{Keys: []string{"ctrl+f"}, Display: "Ctrl+F", Label: "focus search from the rail or page content", Scope: ScopePage, Page: PageTraffic},
 		{Keys: []string{"up", "down", "tab", "shift+tab"}, Display: "↑/↓ · Tab", Label: "select a control, column header or data row", Scope: ScopePage, Page: PageTraffic},
-		{Keys: []string{"left", "right", "enter", "space"}, Display: "←/→ · Enter/Space", Label: "cycle a control; press Enter to sort or inspect a row", Footer: "Enter inspect/sort", Scope: ScopePage, Page: PageTraffic},
+		{Keys: []string{"left", "right"}, Display: "←/→", Label: "move between filters or ranking columns", Scope: ScopePage, Page: PageTraffic},
+		{Keys: []string{"enter"}, Display: "Enter", Label: "open a filter, sort a column or inspect a row", Footer: "Enter select", Scope: ScopePage, Page: PageTraffic},
+		{Keys: []string{"up", "down"}, Display: "↑/↓", Label: "highlight a filter option", Footer: "↑/↓ option", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficFilter},
+		{Keys: []string{"enter"}, Display: "Enter", Label: "choose the highlighted option", Footer: "Enter choose", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficFilter},
+		{Keys: []string{"esc"}, Display: "Esc", Label: "cancel and return to the filter", Footer: "Esc cancel", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficFilter},
+		{Keys: []string{"home", "end"}, Display: "Home/End", Label: "highlight the first or last option", Footer: "Home/End first/last", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficFilter},
 		{Keys: []string{"tab", "shift+tab", "up", "down"}, Display: "Tab/↑/↓", Label: "switch date field", Footer: "Tab field", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficRange},
 		{Keys: []string{"enter"}, Display: "Enter", Label: "advance to the end date or apply the range", Footer: "Enter next/apply", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficRange},
 		{Keys: []string{"esc"}, Display: "Esc", Label: "discard range changes", Footer: "Esc cancel", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficRange},
@@ -300,7 +307,7 @@ func renderPageFooter(page PageID, mode string, opt FooterOpt) string {
 	switch mode {
 	case ModeSubscriptionInput, ModeSubscriptionSubmit, ModeSubscriptionSaving, ModeSubscriptionCycle, ModeSubscriptionUnknown, ModeSubscriptionWaiting, ModeSubscriptionConfirm, ModeSubscriptionAction, ModeSubscriptionActionWaiting:
 		return joinFooter(footerTokens(func(b KeyBinding) bool { return b.Mode == mode }))
-	case ModeSearch, ModeLogFilter, ModeTrafficRange:
+	case ModeSearch, ModeLogFilter, ModeTrafficFilter, ModeTrafficRange:
 		tokens := footerTokens(func(b KeyBinding) bool {
 			return b.Mode == mode && (b.Page == "" || b.Page == page)
 		})
@@ -422,6 +429,8 @@ func RenderHelp(active PageID, mode string) string {
 // modeTitle supplies the heading for a contextual shortcut group.
 func modeTitle(mode string) string {
 	switch mode {
+	case ModeTrafficFilter:
+		return "Filter options"
 	case ModeTrafficRange:
 		return "Custom time range"
 	case ModeRouting:

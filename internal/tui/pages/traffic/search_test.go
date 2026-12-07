@@ -115,9 +115,11 @@ func TestSearchFollowsRankingLevelAndResetsWithOwner(t *testing.T) {
 	}
 
 	m.FocusSearch()
-	key(tea.KeyUp) // sort
-	key(tea.KeyUp) // group
-	runQuery(key(tea.KeyRight), "node", "foo界")
+	key(tea.KeyUp)   // sort
+	key(tea.KeyLeft) // group
+	key(tea.KeyEnter)
+	key(tea.KeyDown)
+	runQuery(key(tea.KeyEnter), "node", "foo界")
 	m.FocusSearch()
 	_, pending := m.Update(tea.PasteMsg{Content: "owner"})
 	m.ResetOwner()

@@ -25,9 +25,6 @@ func stamp(t time.Time) string {
 
 // View renders usage, filters and the ranking in reading order.
 func (m *Model) View() string {
-	if m.editing {
-		return m.rangeForm()
-	}
 	controls := m.filterLines()
 	bar := ui.RenderBorderedSection(m.theme, "Filters", strings.Join(controls, "\n"), m.width-2)
 	title := "Usage"
@@ -48,7 +45,11 @@ func (m *Model) View() string {
 		height -= len(usage)
 	}
 	top := ui.RenderBorderedSection(m.theme, title, strings.Join(usage, "\n"), m.width-2)
-	return strings.Join([]string{top, bar, m.ranking(height)}, "\n")
+	page := strings.Join([]string{top, bar, m.ranking(height)}, "\n")
+	if m.menu != nil {
+		return m.overlayFilterMenu(page, len(usage)+3)
+	}
+	return page
 }
 
 func (m *Model) displayedQuery() protocol.TrafficQuery {

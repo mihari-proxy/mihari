@@ -3,9 +3,7 @@ package traffic
 
 import (
 	"context"
-	"crypto/rand"
 	"maps"
-	"slices"
 	"strings"
 	"time"
 
@@ -21,7 +19,6 @@ type Client interface {
 }
 
 var groups = []string{"program", "node", "source", "egress"}
-var outbounds = []string{"proxy", "direct", "all"}
 var columns = []string{"name", "upload", "download", "total"}
 
 const (
@@ -48,6 +45,7 @@ type navigation struct {
 // Model owns the selections and displayed page of ranked results.
 type Model struct {
 	navigation
+	menu                                                          *filterMenu
 	client                                                        Client
 	contextFor                                                    func() (context.Context, context.CancelFunc)
 	cancel                                                        context.CancelFunc
@@ -147,10 +145,14 @@ func (m *Model) RefreshSize() tea.Cmd {
 func (m *Model) SetContentFocused(v bool) { m.focused = v }
 func (m *Model) FocusFirst() {
 	m.focus = focusRange
+	m.menu = nil
 	m.searching = false
 }
 func (m *Model) Editing() bool { return m.editing }
 func (m *Model) HelpMode() string {
+	if m.MenuOpen() {
+		return ui.ModeTrafficFilter
+	}
 	if m.editing {
 		return ui.ModeTrafficRange
 	}
@@ -171,6 +173,7 @@ func (m *Model) SetPreferences(p protocol.TUIPreferences) {
 // ResetOwner invalidates reads and preference replies from a previous daemon.
 func (m *Model) ResetOwner() {
 	m.SetActive(false)
+	m.menu = nil
 	m.owner++
 	m.prefRevision = 0
 	m.includeLAN = false
@@ -193,6 +196,7 @@ func (m *Model) SetActive(v bool) tea.Cmd {
 	}
 	m.active = v
 	if !v {
+		m.menu = nil
 		m.invalidate()
 		m.searching = false
 		m.editing = false
@@ -300,8 +304,13 @@ func (m *Model) Update(msg tea.Msg) (ui.Page, tea.Cmd) {
 			return m, nil
 		}
 		m.SetPreferences(v.prefs)
-		m.offset = 0
-		return m, m.load(true)
+		return m, m.reloadRanking()
+	}
+	if m.MenuOpen() {
+		if k, ok := msg.(tea.KeyPressMsg); ok {
+			return m, m.menuKey(k.String())
+		}
+		return m, nil
 	}
 	if m.editing {
 		return m, m.edit(msg)
@@ -318,10 +327,32 @@ func (m *Model) Update(msg tea.Msg) (ui.Page, tea.Cmd) {
 	}
 	return m, nil
 }
-func cycle(values []string, value string, delta int) string {
-	return values[(slices.Index(values, value)+delta+len(values))%len(values)]
-}
 func (m *Model) key(key string) tea.Cmd {
+	if m.focus <= focusSort {
+		switch key {
+		case "enter":
+			m.openFilterMenu()
+			return nil
+		case "left":
+			m.focus = max(focusRange, m.focus-1)
+			return nil
+		case "right":
+			m.focus = min(focusSort, m.focus+1)
+			return nil
+		case "up", "down":
+			step := 1
+			if key == "up" {
+				step = -1
+			}
+			m.focus = m.verticalControl(step)
+			if m.focus == focusSearch {
+				m.FocusSearch()
+			}
+			return nil
+		case "space":
+			return nil
+		}
+	}
 	switch key {
 	case "esc":
 		if len(m.stack) > 0 {
@@ -396,52 +427,8 @@ func (m *Model) key(key string) tea.Cmd {
 				return m.drill()
 			}
 			return nil
-		case focusRange:
-			p := cycle(presets, m.preset, step)
-			if m.preset == "Custom" && key == "enter" {
-				p = "Custom"
-			}
-			if p == "Custom" {
-				a, b := bounds(m.preset, time.Now(), m.from, m.to)
-				m.fields = [2]string{a.Format(minuteLayout), b.Format(minuteLayout)}
-				m.field = 0
-				m.cursor = len(m.fields[0])
-				m.editing = true
-				m.formError = ""
-				return nil
-			}
-			m.preset = p
-		case focusLAN:
-			if m.saving || m.client == nil {
-				return nil
-			}
-			owner := m.owner
-			want := !m.includeLAN
-			m.saving = true
-			return func() tea.Msg {
-				ctx, cancel := m.contextFor()
-				defer cancel()
-				ctx, stop := context.WithTimeout(ctx, 10*time.Second)
-				defer stop()
-				p, e := m.client.UpdateTUIPreferences(ctx, protocol.UpdateTUIPreferencesRequest{OperationID: rand.Text(), TrafficIncludeLAN: &want})
-				return saved{owner, p, e}
-			}
-		case focusOutbound:
-			m.outbound = cycle(outbounds, m.outbound, step)
-		case focusGroup:
-			choices := groups
-			if _, ok := m.filters["program"]; ok {
-				choices = []string{"node", "process", "source", "egress"}
-			}
-			m.group = cycle(choices, m.group, step)
-		case focusSort:
-			m.sort = cycle(columns, m.sort, step)
-			m.ascending = false
 		}
-		m.offset = 0
-		m.row = 0
-		m.selected = ""
-		return m.load(true)
+		return m.reloadRanking()
 	}
 	return nil
 }
@@ -502,13 +489,13 @@ func (m *Model) edit(msg tea.Msg) tea.Cmd {
 				m.formError = "Enter ordered local dates as YYYY-MM-DD HH:MM"
 				return nil
 			}
+			m.editing = false
+			if m.preset == "Custom" && a.Equal(m.from) && b.Equal(m.to) {
+				return nil
+			}
 			m.from, m.to = a, b
 			m.preset = "Custom"
-			m.offset = 0
-			m.row = 0
-			m.selected = ""
-			m.editing = false
-			return m.load(true)
+			return m.reloadRanking()
 		}
 	}
 	v, c, _, cmd := ui.EditTextField(m.fields[m.field], m.cursor, msg, 16)

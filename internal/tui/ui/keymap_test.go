@@ -141,6 +141,14 @@ func assertHelpRowsHaveKeyAndLabel(t *testing.T, name, body string) {
 	}
 }
 
+func TestStatsFilterMenuDocumentsOptionEndpoints(t *testing.T) {
+	for _, text := range []string{RenderHelp(PageTraffic, ModeTrafficFilter), RenderFooter(PageTraffic, ModeTrafficFilter, FooterOpt{})} {
+		if !strings.Contains(text, "Home/End") {
+			t.Fatalf("missing option endpoint shortcuts: %s", text)
+		}
+	}
+}
+
 func TestCatalog_FooterTokensHaveBindings(t *testing.T) {
 	cat := Catalog()
 	cases := []struct {
@@ -241,7 +249,7 @@ func TestCatalog_KeysAppearInHandlerSource(t *testing.T) {
 		case b.Page == PageConnections:
 			return []string{filepath.Join(tuiDir, "pages", "connections", "model.go")}
 		case b.Page == PageTraffic:
-			return []string{filepath.Join(tuiDir, "pages", "traffic", "model.go"), filepath.Join(tuiDir, "pages", "traffic", "search.go")}
+			return []string{filepath.Join(tuiDir, "pages", "traffic", "model.go"), filepath.Join(tuiDir, "pages", "traffic", "search.go"), filepath.Join(tuiDir, "pages", "traffic", "filter_menu.go")}
 		case b.Page == PageRules:
 			return []string{filepath.Join(tuiDir, "pages", "rules", "model.go"), filepath.Join(tuiDir, "pages", "rules", "detail.go")}
 		case b.Page == PageLogs:

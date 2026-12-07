@@ -41,7 +41,7 @@ func TestRankingKeyboardAndDrill(t *testing.T) {
 		}
 	}
 	for range 7 {
-		press(tea.KeyDown)
+		press(tea.KeyTab)
 	}
 	press(tea.KeyEnter)
 	q := c.queries[len(c.queries)-1]
@@ -83,6 +83,8 @@ func TestSwitchLANOnlyPatchesViewAndLoadsHistory(t *testing.T) {
 	m := New(c, func() (context.Context, context.CancelFunc) { return context.WithCancel(t.Context()) })
 	m.SetSize(80, 24)
 	_, _ = m.Update(m.SetActive(true)())
+	m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	_, cmd = m.Update(cmd())
