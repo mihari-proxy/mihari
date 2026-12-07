@@ -845,7 +845,7 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return model.dispatchPage(message)
 	}
 	name := key.String()
-	if page, ok := model.pages[model.active].(*trafficpage.Model); ok && page.Editing() {
+	if page, ok := model.pages[model.active].(*trafficpage.Model); ok && (page.Editing() || page.MenuOpen()) {
 		if Classify(model.width, model.height) == ui.TooSmall && name != "esc" {
 			return model, nil
 		}
@@ -1541,7 +1541,7 @@ func (model Model) dispatchPageTo(id ui.PageID, message tea.Msg) (tea.Model, tea
 	model.pages[id] = updated
 	if id == ui.PageTraffic && model.active == id {
 		model.inputMode = ui.InputNavigation
-		if p, ok := updated.(*trafficpage.Model); ok && p.HelpMode() != "" {
+		if p, ok := updated.(*trafficpage.Model); ok && (p.Editing() || p.HelpMode() == ui.ModeSearch) {
 			model.inputMode = ui.InputText
 		}
 	}
@@ -1980,6 +1980,9 @@ func (model Model) View() tea.View {
 		// so the full width would word-wrap candidate strings at the edge.
 		footer = ui.FitFooter(footer, model.footerGlobalSegment(), max(1, model.width-2))
 		content = status + "\n" + strings.TrimRight(main, "\n") + "\n" + model.theme.Footer.Width(model.width).MaxWidth(model.width).Render(footer)
+		if stats, ok := page.(*trafficpage.Model); ok && stats.Editing() {
+			content = ui.CenterOverlay(model.theme, content, stats.RangeDialog(model.width), model.width, model.height)
+		}
 	}
 	view := tea.NewView(content)
 	view.AltScreen = true
