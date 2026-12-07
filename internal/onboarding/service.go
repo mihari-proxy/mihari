@@ -21,17 +21,23 @@ const (
 
 // State is the onboarding-owned persistent state.
 type State struct {
-	Complete bool
+	// TrafficChoicePending distinguishes a fresh instance from a legacy unfinished welcome.
+	TrafficChoicePending bool
+	TrafficEnabled       bool
+	Complete             bool
 }
 
 type Options struct {
 	StatePath            string
 	InitialSetupRequired bool
+	// OfferTrafficChoice marks a new installation whose first Setup should offer collection.
+	OfferTrafficChoice   bool
 	SaveState            func(string, State) (config.CommitResult, error)
 	OnPersistenceWarning func(error)
 }
 
 type Status struct {
+	TrafficChoice   *bool
 	AllowLAN        bool
 	Complete        bool
 	MixedAddr       string
@@ -47,6 +53,7 @@ type Snapshot struct {
 }
 
 type Update struct {
+	TrafficEnabled *bool
 	AllowLAN       *bool
 	Complete       *bool
 	MixedAddr      *string
@@ -55,8 +62,10 @@ type Update struct {
 }
 
 type persistedState struct {
-	Schema   string `json:"schema"`
-	Complete bool   `json:"complete"`
+	TrafficChoicePending bool   `json:"traffic_choice_pending,omitempty"`
+	TrafficEnabled       bool   `json:"traffic_enabled,omitempty"`
+	Schema               string `json:"schema"`
+	Complete             bool   `json:"complete"`
 }
 
 type Service struct {
@@ -74,7 +83,7 @@ func Open(options Options) (*Service, error) {
 	}
 	state, err := loadState(options.StatePath)
 	if errors.Is(err, os.ErrNotExist) {
-		state = State{Complete: !options.InitialSetupRequired}
+		state = State{Complete: !options.InitialSetupRequired, TrafficChoicePending: options.OfferTrafficChoice}
 		result, saveErr := saver(options.StatePath, state)
 		if saveErr != nil {
 			return nil, saveErr
@@ -103,12 +112,21 @@ func (s *Service) State() State {
 
 // Update persists and publishes a completion-state update.
 func (s *Service) Update(complete *bool) (State, error) {
+	return s.UpdateSetup(complete, nil)
+}
+
+// UpdateSetup commits the traffic choice and completion marker in the same replacement.
+func (s *Service) UpdateSetup(complete, traffic *bool) (State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if complete == nil || *complete == s.state.Complete {
+	next := s.state.withCompletion(complete)
+	if traffic != nil {
+		next.TrafficEnabled = *traffic
+	}
+	if next == s.state {
 		return s.state, nil
 	}
-	next := State{Complete: *complete}
+
 	result, err := s.saveState(s.statePath, next)
 	if err != nil {
 		return State{}, err
@@ -152,18 +170,34 @@ func decodeState(raw []byte) (State, error) {
 	if persisted.Schema != stateSchema {
 		return State{}, dataError("unsupported onboarding state schema")
 	}
-	return State{Complete: persisted.Complete}, nil
+	return State{TrafficChoicePending: persisted.TrafficChoicePending, Complete: persisted.Complete, TrafficEnabled: persisted.TrafficEnabled}, nil
 }
 
 // Load reads existing onboarding state without creating or repairing it.
 func Load(path string) (State, error) { return loadState(path) }
 
-func saveState(path string, state State) (config.CommitResult, error) {
-	raw, err := json.Marshal(persistedState{Schema: stateSchema, Complete: state.Complete})
-	if err != nil {
-		return config.CommitResult{}, fmt.Errorf("encode onboarding state: %w", err)
+func (s State) withCompletion(complete *bool) State {
+	if complete != nil {
+		s.Complete = *complete
+		if *complete {
+			s.TrafficChoicePending = false
+		}
 	}
-	return config.AtomicWriteWithCommit(path, append(raw, '\n'), 0o600)
+	return s
+}
+func encodeState(state State) ([]byte, error) {
+	raw, err := json.Marshal(persistedState{TrafficChoicePending: state.TrafficChoicePending, Schema: stateSchema, Complete: state.Complete, TrafficEnabled: state.TrafficEnabled})
+	if err != nil {
+		return nil, fmt.Errorf("encode onboarding state: %w", err)
+	}
+	return append(raw, '\n'), nil
+}
+func saveState(path string, state State) (config.CommitResult, error) {
+	raw, err := encodeState(state)
+	if err != nil {
+		return config.CommitResult{}, err
+	}
+	return config.AtomicWriteWithCommit(path, raw, 0600)
 }
 
 func dataError(message string, causes ...error) error {

@@ -283,7 +283,7 @@ func allowedDataRootEntry(name string, isDir bool) bool {
 	case "mihari.yaml", "onboarding.json", "control.token", "daemon.lock", "mihari.yaml.lock", "control.sock", "mihari-channel", "install.lock":
 		return true
 	default:
-		return coreHomeFile(name) || mihomoWorkingFile(name) || atomicTemp(name, "mihari.yaml") || atomicTemp(name, "onboarding.json")
+		return trafficHistoryName(name) || coreHomeFile(name) || mihomoWorkingFile(name) || atomicTemp(name, "mihari.yaml") || atomicTemp(name, "onboarding.json")
 	}
 }
 

@@ -2,12 +2,12 @@
    1 Overview
    2 Proxies
  › 3 Conns         ╭───Connection details─────────────────────────────────────────────────────────────────╮
-   4 Rules         │ ○ Closed                                                                             │
-   5 Logs          │                                                                                      │
-   6 Subs          │ api.example.test:443                                                                 │
-   7 Web GUI       │                                                                                      │
-   8 System        │ ↑ Upload                                    ↓ Download                               │
-                   │ Last rate   0 B/s                           Last rate   0 B/s                        │
+   4 Stats         │ ○ Closed                                                                             │
+   5 Rules         │                                                                                      │
+   6 Logs          │ api.example.test:443                                                                 │
+   7 Subs          │                                                                                      │
+   8 Web GUI       │ ↑ Upload                                    ↓ Download                               │
+   9 System        │ Last rate   0 B/s                           Last rate   0 B/s                        │
                    │ Sent        0 B                             Received    0 B                          │
                    │                                                                                      │
                    │ ● APPLICATION                                                                        │

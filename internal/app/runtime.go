@@ -259,6 +259,7 @@ func BuildRuntimeWithOptions(paths platform.Paths, settings config.Settings, dae
 	onboardingService, err := onboarding.Open(onboarding.Options{
 		StatePath:            paths.Onboarding,
 		InitialSetupRequired: options.InitialSetupRequired,
+		OfferTrafficChoice:   options.InitialSetupRequired,
 		SaveState:            options.SaveOnboardingState,
 		OnPersistenceWarning: onboardingWarning,
 	})
@@ -347,6 +348,7 @@ func BuildRuntimeWithOptions(paths platform.Paths, settings config.Settings, dae
 		managerResetStore = resetOwner
 	}
 	manager = runtimeapi.New(runtimeapi.Options{
+		TrafficPath:        paths.TrafficHistory,
 		BusinessReset:      managerResetStore,
 		ResetSetupRequired: resetPending,
 		ActivationPhase:    options.ActivationPhase,

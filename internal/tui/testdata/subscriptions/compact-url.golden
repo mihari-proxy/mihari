@@ -2,12 +2,12 @@
    1 Overview
    2 Proxies       ╭────────────────────────────────────────────────╮
    3 Conns         │                                                │
-   4 Rules         │  Edit subscription                             │
-   5 Logs          │                                                │
- › 6 Subs          │  Traffic       52.5 GiB/80.0 GiB               │
-   7 Web GUI       │  Cache         Available                       │
-   8 System        │  Last update   2026-09-15 01:00                │
-                   │  Next update   in 5h                           │
+   4 Stats         │  Edit subscription                             │
+   5 Rules         │                                                │
+   6 Logs          │  Traffic       52.5 GiB/80.0 GiB               │
+ › 7 Subs          │  Cache         Available                       │
+   8 Web GUI       │  Last update   2026-09-15 01:00                │
+   9 System        │  Next update   in 5h                           │
                    │                                                │
                    │  Settings                                      │
                    │                                                │

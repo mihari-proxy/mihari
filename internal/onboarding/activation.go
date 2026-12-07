@@ -1,7 +1,5 @@
 package onboarding
 
-import "encoding/json"
-
 // PreparedUpdate seals an onboarding service's completion change for the
 // resource activation WAL. It contains no filesystem mutation callback.
 type PreparedUpdate struct {
@@ -14,10 +12,7 @@ func (s *Service) PrepareActivation(before State, complete *bool) (*PreparedUpda
 	if s.State() != before {
 		return nil, dataError("onboarding changed during activation")
 	}
-	after := before
-	if complete != nil {
-		after.Complete = *complete
-	}
+	after := before.withCompletion(complete)
 	return &PreparedUpdate{service: s, before: before, after: after}, nil
 }
 
@@ -26,8 +21,8 @@ func (p *PreparedUpdate) ActivationData() (string, []byte, error) {
 	if p == nil || p.service == nil {
 		return "", nil, dataError("onboarding activation unavailable")
 	}
-	raw, err := json.Marshal(persistedState{Schema: stateSchema, Complete: p.after.Complete})
-	return p.service.statePath, append(raw, '\n'), err
+	raw, err := encodeState(p.after)
+	return p.service.statePath, raw, err
 }
 
 // Recheck confirms that the staged update is still current before commit.

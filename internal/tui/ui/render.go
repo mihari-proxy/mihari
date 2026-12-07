@@ -33,7 +33,7 @@ func RenderRail(theme Theme, pages []PageID, selected int, focused bool, width, 
 }
 
 // railTabLabel prefixes a rail entry with its 1-based shortcut digit so the rail
-// doubles as the key map for the 1–8 jump shortcuts (see tui.railDigit).
+// doubles as the key map for the 1–9 jump shortcuts (see tui.railDigit).
 func railTabLabel(index int, page PageID) string {
 	return strconv.Itoa(index+1) + " " + PageLabel(page)
 }

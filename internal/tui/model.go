@@ -24,6 +24,7 @@ import (
 	setuppage "github.com/mihari-proxy/mihari/internal/tui/pages/setup"
 	subscriptionspage "github.com/mihari-proxy/mihari/internal/tui/pages/subscriptions"
 	systempage "github.com/mihari-proxy/mihari/internal/tui/pages/system"
+	trafficpage "github.com/mihari-proxy/mihari/internal/tui/pages/traffic"
 	webguipage "github.com/mihari-proxy/mihari/internal/tui/pages/webgui"
 	"github.com/mihari-proxy/mihari/internal/tui/session"
 	"github.com/mihari-proxy/mihari/internal/tui/ui"
@@ -183,6 +184,7 @@ func newModelWithPageClients(proxyClient proxypage.Client, connectionsClient con
 		pages[id] = ui.NewUnavailablePage(id)
 	}
 	pages[ui.PageOverview] = overview.New()
+	pages[ui.PageTraffic] = trafficpage.New(nil, nil)
 	pages[ui.PageProxies] = proxypage.New(proxyClient, nil)
 	pages[ui.PageConnections] = connectionspage.New(connectionsClient, nil)
 	pages[ui.PageRules] = rulespage.New(rulesClient, nil)
@@ -255,6 +257,9 @@ func newModelWithClientContext(ctx context.Context, events <-chan session.Event,
 	model := newModelWithPageClients(client, client, client, client)
 	model.pages[ui.PageLogs].(*logspage.Model).SetPreferenceClient(client, func() (context.Context, context.CancelFunc) { return context.WithCancel(ctx) })
 	model.pages[ui.PageSubscriptions].(*subscriptionspage.Model).SetContextFactory(func() (context.Context, context.CancelFunc) { return context.WithCancel(ctx) })
+	if c, ok := client.(trafficpage.Client); ok {
+		model.pages[ui.PageTraffic] = trafficpage.New(c, func() (context.Context, context.CancelFunc) { return context.WithCancel(ctx) })
+	}
 	model.pages[ui.PageSetup] = setuppage.NewWithContext(ctx, client, nil)
 	model.pages[ui.PageSystem] = systempage.NewWithContext(ctx, client, nil, nil)
 	model.pages[ui.PageWebGUI] = webguipage.NewWithContext(ctx, client, nil)
@@ -383,9 +388,19 @@ func (model *Model) syncSystemNetworkStatus() {
 
 // Update routes shell, modal and page events while retaining ownership of asynchronous results.
 func (model Model) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	oldTraffic, _ := model.pages[model.active].(*trafficpage.Model)
+	editingTraffic := oldTraffic != nil && oldTraffic.Editing()
 	next, command := model.update(message)
 	updated := next.(Model)
 	updated.updateSnapshotDemand(model)
+	if page, ok := updated.pages[ui.PageTraffic].(*trafficpage.Model); ok {
+		if cmd := page.SetActive(updated.active == ui.PageTraffic && !updated.quitting && !updated.reconnecting); cmd != nil {
+			command = tea.Batch(command, cmd)
+		}
+		if editingTraffic && !page.Editing() && updated.inputMode == ui.InputText {
+			updated.inputMode = ui.InputNavigation
+		}
+	}
 	if page, ok := updated.pages[ui.PageProxies].(*proxypage.Model); ok {
 		if updated.quitting {
 			page.Stop()
@@ -750,6 +765,9 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		model.width, model.height = typed.Width, typed.Height
 		model.resizePages()
+		if page, ok := model.pages[model.active].(*trafficpage.Model); ok && Classify(model.width, model.height) != ui.TooSmall {
+			return model, page.RefreshSize()
+		}
 		return model, nil
 	case ui.FocusRailMsg:
 		model.focus = ui.Focus{Area: ui.FocusRail, Page: model.active}
@@ -827,6 +845,15 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return model.dispatchPage(message)
 	}
 	name := key.String()
+	if page, ok := model.pages[model.active].(*trafficpage.Model); ok && page.Editing() {
+		if Classify(model.width, model.height) == ui.TooSmall && name != "esc" {
+			return model, nil
+		}
+		if name == "?" {
+			return model.openHelp()
+		}
+		return model.dispatchPage(message)
+	}
 	if page, ok := model.pages[model.active].(*logspage.Model); ok && page.HasLevelDialog() {
 		if Classify(model.width, model.height) == ui.TooSmall && name != "esc" {
 			return model, nil
@@ -871,7 +898,7 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 	// Digit keys 1–9 jump straight to the matching rail page while the focus is
 	// not in a text input (search box / form). InputText mode passes digits
 	// through to the focused field, so this never fires there. Digits past the
-	// rail length (9 on the 8-page rail) are ignored by the bounds check.
+	// rail length are ignored by the bounds check.
 	if model.inputMode == ui.InputNavigation {
 		if n, ok := railDigit(name); ok && n >= 1 && n <= len(model.rail) {
 			prev := model.active
@@ -953,6 +980,9 @@ func (model *Model) applySessionEvent(event session.Event) tea.Cmd {
 			break
 		}
 		if statusEpochAdvanced && model.statusEpochKnown {
+			if p, ok := model.pages[ui.PageTraffic].(*trafficpage.Model); ok {
+				p.ResetOwner()
+			}
 			model.preferencesLoaded = false
 		}
 		model.statusEpoch = event.Epoch
@@ -1395,8 +1425,7 @@ func (model *Model) syncSystemPorts() tea.Cmd {
 }
 
 // railDigit reports the 1-based rail position a digit key selects, or ok=false
-// for non-single-digit keys. Callers bound the result against the rail length so
-// 9 (and any digit past the rail) is ignored on an 8-page rail.
+// for non-single-digit keys. Callers bound the result against the rail length.
 func railDigit(name string) (int, bool) {
 	if len(name) != 1 || name[0] < '1' || name[0] > '9' {
 		return 0, false
@@ -1441,7 +1470,7 @@ func (model Model) updateRail(key string) (tea.Model, tea.Cmd) {
 // landRailPage applies the rail selection at model.railIndex: updates the active
 // page and focus, clears stale System Done state when leaving, and refreshes
 // page-owned snapshots when the rail lands on System or Web GUI. It is the shared
-// tail of arrow-key rail movement and the 1–8 digit shortcuts (see railDigit), so
+// tail of arrow-key rail movement and the 1–9 digit shortcuts (see railDigit), so
 // both stay in sync on focus handling and preview Load() behavior.
 func (model Model) landRailPage(prev ui.PageID) (tea.Model, tea.Cmd) {
 	model.active = model.rail[model.railIndex]
@@ -1489,6 +1518,9 @@ func (model *Model) clearSystemDoneIfLeaving(prev ui.PageID) tea.Cmd {
 // call this). Async Load/IO results must still land while the rail is focused,
 // so the page preview can leave Loading… without requiring Enter.
 func (model Model) dispatchPage(message tea.Msg) (tea.Model, tea.Cmd) {
+	if origin, ok := message.(interface{ DiagnosticPage() ui.PageID }); ok && origin.DiagnosticPage() == ui.PageTraffic {
+		return model.dispatchPageTo(ui.PageTraffic, message)
+	}
 	if model.refreshSession != nil {
 		if origin, ok := message.(interface{ DiagnosticPage() ui.PageID }); ok {
 			page := origin.DiagnosticPage()
@@ -1507,6 +1539,12 @@ func (model Model) dispatchPageTo(id ui.PageID, message tea.Msg) (tea.Model, tea
 	}
 	updated, command := page.Update(message)
 	model.pages[id] = updated
+	if id == ui.PageTraffic && model.active == id {
+		model.inputMode = ui.InputNavigation
+		if p, ok := updated.(*trafficpage.Model); ok && p.Editing() {
+			model.inputMode = ui.InputText
+		}
+	}
 	if id == ui.PageSystem && model.active == id {
 		if page, ok := updated.(*systempage.Model); ok && page.HasInputDialog() {
 			model.inputMode = ui.InputText

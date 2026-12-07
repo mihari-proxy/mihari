@@ -26,6 +26,7 @@ type Paths struct {
 	SubscriptionCatalog string
 	SubscriptionCache   string
 	SubscriptionStaging string
+	TrafficHistory      string
 	TUIPreferences      string
 	GeoIPCountry        string
 	GeoIPASN            string
@@ -57,6 +58,7 @@ func buildPaths(root string, join pathsJoinFunc, coreName string) Paths {
 		SubscriptionCatalog: join(root, "subscriptions", "catalog.yaml"),
 		SubscriptionCache:   join(root, "subscriptions", "cache"),
 		SubscriptionStaging: join(root, "staging", "subscriptions"),
+		TrafficHistory:      join(root, "traffic.sqlite"),
 		TUIPreferences:      join(root, "preferences", "tui.json"),
 		GeoIPCountry:        join(root, "geoip", "GeoLite2-Country.mmdb"),
 		GeoIPASN:            join(root, "geoip", "GeoLite2-ASN.mmdb"),

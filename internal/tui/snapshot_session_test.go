@@ -99,8 +99,8 @@ func TestSnapshotSession_NavigationLoadsSharedConsumersWithoutEnteringContent(t 
 		digit rune
 		page  ui.PageID
 	}{
-		{'2', ui.PageProxies}, {'4', ui.PageRules}, {'6', ui.PageSubscriptions},
-		{'7', ui.PageWebGUI}, {'8', ui.PageSystem}, {'1', ui.PageOverview}, {'2', ui.PageProxies},
+		{'2', ui.PageProxies}, {'5', ui.PageRules}, {'7', ui.PageSubscriptions},
+		{'8', ui.PageWebGUI}, {'9', ui.PageSystem}, {'1', ui.PageOverview}, {'2', ui.PageProxies},
 	} {
 		next, _ := m.Update(tea.KeyPressMsg{Code: entry.digit, Text: string(entry.digit)})
 		m = next.(Model)

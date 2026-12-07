@@ -40,6 +40,8 @@ var (
 )
 
 type Preferences struct {
+	TrafficConfigured  bool
+	Traffic            protocol.TrafficPreferences
 	Performance        PerformancePreferences
 	ConnectionsColumns []string
 	Proxies            ProxyPreferences
@@ -66,6 +68,9 @@ func DefaultProxyPreferences() ProxyPreferences {
 }
 
 type Update struct {
+	resetTraffic       bool
+	TrafficIncludeLAN  *bool
+	Traffic            *protocol.TrafficPreferences
 	Performance        *PerformancePreferences
 	ConnectionsColumns []string
 	Proxies            *ProxyPreferences
@@ -84,15 +89,18 @@ type Service struct {
 }
 
 type document struct {
-	Performance        *PerformancePreferences `json:"performance,omitempty"`
-	Schema             string                  `json:"schema"`
-	ConnectionsColumns []string                `json:"connections_columns"`
-	Proxies            *ProxyPreferences       `json:"proxies,omitempty"`
-	LogLevels          []string                `json:"log_levels"`
+	// TrafficIncludeLAN stores a view-only choice before any collection policy was saved.
+	TrafficIncludeLAN  bool                         `json:"traffic_include_lan,omitempty"`
+	Traffic            *protocol.TrafficPreferences `json:"traffic,omitempty"`
+	Performance        *PerformancePreferences      `json:"performance,omitempty"`
+	Schema             string                       `json:"schema"`
+	ConnectionsColumns []string                     `json:"connections_columns"`
+	Proxies            *ProxyPreferences            `json:"proxies,omitempty"`
+	LogLevels          []string                     `json:"log_levels"`
 }
 
 func Open(path string) (*Service, error) {
-	preferences := Preferences{Performance: DefaultPerformancePreferences(), ConnectionsColumns: append([]string(nil), defaultColumns...), Proxies: DefaultProxyPreferences(), LogLevels: append([]string(nil), defaultLogLevels...)}
+	preferences := Preferences{Traffic: protocol.DefaultTrafficPreferences(), Performance: DefaultPerformancePreferences(), ConnectionsColumns: append([]string(nil), defaultColumns...), Proxies: DefaultProxyPreferences(), LogLevels: append([]string(nil), defaultLogLevels...)}
 	raw, err := readFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("read TUI preferences: %w", err)
@@ -114,6 +122,14 @@ func Open(path string) (*Service, error) {
 		}
 		if validateErr := validateColumns(persisted.ConnectionsColumns); validateErr != nil {
 			return nil, fmt.Errorf("decode TUI preferences: %w", validateErr)
+		}
+		preferences.Traffic.IncludeLAN = persisted.TrafficIncludeLAN
+		if persisted.Traffic != nil {
+			if err := ValidateTraffic(*persisted.Traffic); err != nil {
+				return nil, err
+			}
+			preferences.Traffic = *persisted.Traffic
+			preferences.TrafficConfigured = true
 		}
 		if persisted.Performance != nil {
 			if err := ValidatePerformance(*persisted.Performance); err != nil {
@@ -150,12 +166,29 @@ func (s *Service) Update(ctx context.Context, update Update) (Preferences, error
 	}
 	// An omitted field preserves its committed value. An empty update retains
 	// the former invalid-columns error instead of silently writing a no-op.
-	if update.ConnectionsColumns != nil || (update.Proxies == nil && update.LogLevels == nil && update.Performance == nil) {
+	if update.ConnectionsColumns != nil || (update.Proxies == nil && update.LogLevels == nil && update.Performance == nil && update.Traffic == nil && update.TrafficIncludeLAN == nil) {
 		if err := validateColumns(update.ConnectionsColumns); err != nil {
 			return Preferences{}, err
 		}
 	}
 	next := s.Snapshot()
+	if update.TrafficIncludeLAN != nil {
+		if update.Traffic != nil {
+			return Preferences{}, ErrConflictingTrafficFields
+		}
+		next.Traffic.IncludeLAN = *update.TrafficIncludeLAN
+	}
+	if update.resetTraffic {
+		next.TrafficConfigured = false
+		next.Traffic = protocol.DefaultTrafficPreferences()
+	}
+	if update.Traffic != nil {
+		if err := ValidateTraffic(*update.Traffic); err != nil {
+			return Preferences{}, err
+		}
+		next.Traffic = *update.Traffic
+		next.TrafficConfigured = true
+	}
 	if update.Performance != nil {
 		if err := ValidatePerformance(*update.Performance); err != nil {
 			return Preferences{}, err
@@ -196,7 +229,11 @@ func (s *Service) Update(ctx context.Context, update Update) (Preferences, error
 		v := next.Performance
 		performanceOverrides = &v
 	}
-	raw, err := json.MarshalIndent(document{Performance: performanceOverrides, Schema: fileSchema, ConnectionsColumns: next.ConnectionsColumns, Proxies: proxyOverrides, LogLevels: next.LogLevels}, "", "  ")
+	var traffic *protocol.TrafficPreferences
+	if next.TrafficConfigured {
+		traffic = &next.Traffic
+	}
+	raw, err := json.MarshalIndent(document{TrafficIncludeLAN: traffic == nil && next.Traffic.IncludeLAN, Traffic: traffic, Performance: performanceOverrides, Schema: fileSchema, ConnectionsColumns: next.ConnectionsColumns, Proxies: proxyOverrides, LogLevels: next.LogLevels}, "", "  ")
 	if err != nil {
 		return Preferences{}, fmt.Errorf("encode TUI preferences: %w", err)
 	}
@@ -283,14 +320,14 @@ func readFile(path string) ([]byte, error) {
 func (s *Service) Reset(ctx context.Context) (Preferences, error) {
 	proxies := DefaultProxyPreferences()
 	performance := DefaultPerformancePreferences()
-	return s.Update(ctx, Update{Performance: &performance, ConnectionsColumns: append([]string{}, defaultColumns...), Proxies: &proxies, LogLevels: append([]string{}, defaultLogLevels...)})
+	return s.Update(ctx, Update{resetTraffic: true, Performance: &performance, ConnectionsColumns: append([]string{}, defaultColumns...), Proxies: &proxies, LogLevels: append([]string{}, defaultLogLevels...)})
 }
 
 // ResetAfterDataClear publishes defaults after the daemon reset owner removed the preferences file.
 func (s *Service) ResetAfterDataClear() {
 	s.persisted = nil
 	s.existed = false
-	s.snapshot.Store(Preferences{Performance: DefaultPerformancePreferences(), ConnectionsColumns: append([]string{}, defaultColumns...), Proxies: DefaultProxyPreferences(), LogLevels: append([]string{}, defaultLogLevels...)})
+	s.snapshot.Store(Preferences{Traffic: protocol.DefaultTrafficPreferences(), Performance: DefaultPerformancePreferences(), ConnectionsColumns: append([]string{}, defaultColumns...), Proxies: DefaultProxyPreferences(), LogLevels: append([]string{}, defaultLogLevels...)})
 }
 
 // DefaultPerformancePreferences disables display owner scans and reuses observations for three seconds.

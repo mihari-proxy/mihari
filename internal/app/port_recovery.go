@@ -33,7 +33,7 @@ type PortRecovery struct{ manager *runtimeapi.Manager }
 
 // NewPortRecovery builds the daemon-owned recovery surface after a confirmed
 // port conflict, using the existing settings transaction and onboarding format.
-func NewPortRecovery(paths platform.Paths, store *state.Store, cause error, reporter diagnostics.Reporter) (*PortRecovery, error) {
+func NewPortRecovery(paths platform.Paths, store *state.Store, cause error, reporter diagnostics.Reporter, freshInstall bool) (*PortRecovery, error) {
 	var conflict *ManagedPortConflict
 	if !errors.As(cause, &conflict) {
 		return nil, protocol.APIError{Code: protocol.CodeInvalidState, Message: "startup failure is not a port conflict"}
@@ -44,7 +44,7 @@ func NewPortRecovery(paths platform.Paths, store *state.Store, cause error, repo
 	if err != nil {
 		return nil, fmt.Errorf("load port recovery settings: %w", err)
 	}
-	service, err := onboarding.Open(onboarding.Options{StatePath: paths.Onboarding, InitialSetupRequired: true})
+	service, err := onboarding.Open(onboarding.Options{StatePath: paths.Onboarding, InitialSetupRequired: true, OfferTrafficChoice: freshInstall})
 	if err != nil {
 		return nil, fmt.Errorf("open port recovery onboarding: %w", err)
 	}

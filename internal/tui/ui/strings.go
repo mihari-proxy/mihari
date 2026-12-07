@@ -574,6 +574,7 @@ var pageLabels = map[PageID]string{
 	PageOverview:      "Overview",
 	PageProxies:       "Proxies",
 	PageConnections:   "Conns",
+	PageTraffic:       "Stats",
 	PageRules:         "Rules",
 	PageLogs:          "Logs",
 	PageSubscriptions: "Subs",

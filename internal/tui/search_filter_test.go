@@ -73,7 +73,7 @@ func TestLogsLevelDialog_ShellIsolationAndSessionMemory(t *testing.T) {
 		t.Fatal("multi-select not committed")
 	}
 	send(tea.KeyPressMsg{Code: '1', Text: "1"})
-	send(tea.KeyPressMsg{Code: '5', Text: "5"})
+	send(tea.KeyPressMsg{Code: '6', Text: "6"})
 	m.applySessionEvent(session.Event{Kind: session.EventReconnecting})
 	if !strings.Contains(ansi.Strip(m.pages[ui.PageLogs].View()), "WARNING+") {
 		t.Fatal("navigation/reconnection reset filter")

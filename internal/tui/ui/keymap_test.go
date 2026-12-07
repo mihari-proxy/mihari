@@ -240,6 +240,8 @@ func TestCatalog_KeysAppearInHandlerSource(t *testing.T) {
 			return []string{filepath.Join(tuiDir, "pages", "connections", "detail.go")}
 		case b.Page == PageConnections:
 			return []string{filepath.Join(tuiDir, "pages", "connections", "model.go")}
+		case b.Page == PageTraffic:
+			return []string{filepath.Join(tuiDir, "pages", "traffic", "model.go")}
 		case b.Page == PageRules:
 			return []string{filepath.Join(tuiDir, "pages", "rules", "model.go"), filepath.Join(tuiDir, "pages", "rules", "detail.go")}
 		case b.Page == PageLogs:
@@ -326,7 +328,7 @@ func sourceHasKey(src, key string) bool {
 
 func TestRenderHelp_IncludesGlobalJumpAndQuit(t *testing.T) {
 	body := RenderHelp(PageOverview, "")
-	for _, want := range []string{"1–8", "Ctrl+C", "q", "?"} {
+	for _, want := range []string{"1–9", "Ctrl+C", "q", "?"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("missing %q:\n%s", want, body)
 		}

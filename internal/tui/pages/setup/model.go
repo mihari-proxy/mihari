@@ -143,6 +143,7 @@ type Model struct {
 	initial              protocol.OnboardingStatus
 	inputs               []textinput.Model
 	subscriptionInputs   []textinput.Model
+	trafficChoice        bool
 	focusedField         int
 	loading              bool
 	lastError            string
@@ -336,8 +337,11 @@ func (m *Model) Update(message tea.Msg) (ui.Page, tea.Cmd) {
 			m.fail(ui.SetupUnavailable, typed.err)
 			return m, nil
 		}
-		m.status, m.initial = typed.status, typed.status
 		preserve := m.refreshInPlace && len(m.inputs) > 0
+		if offer := typed.status.TrafficChoice; offer != nil && (!preserve || m.status.TrafficChoice == nil || *offer != *m.status.TrafficChoice) {
+			m.trafficChoice = *offer
+		}
+		m.status, m.initial = typed.status, typed.status
 		m.refreshInPlace = false
 		if !preserve {
 			m.inputs = endpointInputs(typed.status)
@@ -643,6 +647,10 @@ func (m *Model) Update(message tea.Msg) (ui.Page, tea.Cmd) {
 			return m, m.updateGeoIP()
 		}
 	case stepReview:
+		if (key.String() == "space" || key.Code == tea.KeySpace) && m.status.TrafficChoice != nil {
+			m.trafficChoice = !m.trafficChoice
+			return m, nil
+		}
 		if key.String() == "enter" {
 			if m.endpointsChanged() {
 				m.step = stepEndpoints
@@ -836,6 +844,13 @@ func (m *Model) View() string {
 			"GeoIP        "+m.geoipSummary(),
 			"Service      "+m.serviceSummary(),
 			"", ui.SetupCompleteHelp)
+		if m.status.TrafficChoice != nil {
+			mark := "[ ]"
+			if m.trafficChoice {
+				mark = "[x]"
+			}
+			lines = append(lines, mark+" Record traffic history (Space to toggle)", "Local users who can manage this instance can view its history.")
+		}
 	}
 	if m.width > 0 {
 		return m.renderFrame(lines[3:])
@@ -1192,6 +1207,9 @@ func (m *Model) fetchServiceStatus() tea.Cmd {
 // install-failed fallback when no version was recorded.
 func (m *Model) coreSummary() string {
 	if m.coreResult.Version == "" {
+		if m.coreLocalLoaded && m.coreLocal.LocalReady {
+			return strings.TrimSpace(m.coreLocal.LocalVersion + "  " + ui.SetupReviewCoreLocal)
+		}
 		return ui.SetupReviewCoreFailed
 	}
 	source := ui.SetupReviewCoreLocal
@@ -1223,7 +1241,10 @@ func (m *Model) geoipSummary() string {
 		return ui.SetupReviewGeoIPSkipped
 	}
 	if m.geoipResult == nil {
-		return ui.SetupReviewGeoIPFailed
+		if m.geoipLocalLoaded && m.geoipLocal.Country.Available && m.geoipLocal.ASN.Available {
+			return ui.SetupReviewGeoIPReady
+		}
+		return "Not checked"
 	}
 	if m.geoipResult.Status.Country.Error != "" || m.geoipResult.Status.ASN.Error != "" {
 		return ui.SetupReviewGeoIPFailed
@@ -1273,6 +1294,10 @@ func (m *Model) complete() tea.Cmd {
 	ctx, gen, operationID := m.beginExecution("Finishing setup")
 	request := protocol.OnboardingUpdateRequest{
 		OperationID: operationID, ExecutionMode: protocol.ExecutionModeSetup, Complete: &complete,
+	}
+	if m.status.TrafficChoice != nil {
+		chosen := m.trafficChoice
+		request.TrafficEnabled = &chosen
 	}
 	return func() tea.Msg {
 		status, err := m.client.UpdateOnboarding(ctx, request)

@@ -28,7 +28,7 @@ func TestPortRecovery_PreservesLatestSettingsAndRejectsCompletion(t *testing.T) 
 	if err := config.Save(paths.Settings, latest); err != nil {
 		t.Fatal(err)
 	}
-	r, err := NewPortRecovery(paths, state.NewStore(state.Snapshot{}), &ManagedPortConflict{}, nil)
+	r, err := NewPortRecovery(paths, state.NewStore(state.Snapshot{}), &ManagedPortConflict{}, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestPortRecovery_InitializationErrorsIdentifyStage(t *testing.T) {
 			if stage == "load port recovery settings" {
 				paths.Settings = dir
 			}
-			_, err := NewPortRecovery(paths, state.NewStore(state.Snapshot{}), &ManagedPortConflict{}, nil)
+			_, err := NewPortRecovery(paths, state.NewStore(state.Snapshot{}), &ManagedPortConflict{}, nil, false)
 			var pathError *os.PathError
 			var apiError protocol.APIError
 			preserved := errors.As(err, &pathError)
@@ -92,5 +92,23 @@ func TestPortRecovery_InitializationErrorsIdentifyStage(t *testing.T) {
 				t.Fatalf("recovery error lacks context or underlying cause: %v", err)
 			}
 		})
+	}
+}
+
+func TestPortRecovery_OffersTrafficChoiceOnlyOnFreshInstall(t *testing.T) {
+	for _, fresh := range []bool{true, false} {
+		paths := platform.NewPaths(t.TempDir())
+		settings := config.Defaults()
+		settings.ControllerSecret = strings.Repeat("ab", 32)
+		if err := config.Save(paths.Settings, settings); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := NewPortRecovery(paths, state.NewStore(state.Snapshot{}), &ManagedPortConflict{}, nil, fresh); err != nil {
+			t.Fatal(err)
+		}
+		recovered, err := onboarding.Load(paths.Onboarding)
+		if err != nil || recovered.TrafficChoicePending != fresh {
+			t.Fatalf("fresh=%v persisted=%+v err=%v", fresh, recovered, err)
+		}
 	}
 }

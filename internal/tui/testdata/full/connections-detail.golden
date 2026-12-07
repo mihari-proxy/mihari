@@ -2,12 +2,12 @@
    1 Overview
    2 Proxies       ╭───Connection details─────────────────────────────────────────────────────────────────╮
  › 3 Conns         │ ● Active                                                                             │
-   4 Rules         │                                                                                      │
-   5 Logs          │ api.example.test:443                                                                 │
-   6 Subs          │                                                                                      │
-   7 Web GUI       │ ↑ Upload                                    ↓ Download                               │
-   8 System        │ Rate        1.0 KiB/s                       Rate        3.0 KiB/s                    │
-                   │ Sent        2.0 KiB                         Received    4.0 KiB                      │
+   4 Stats         │                                                                                      │
+   5 Rules         │ api.example.test:443                                                                 │
+   6 Logs          │                                                                                      │
+   7 Subs          │ ↑ Upload                                    ↓ Download                               │
+   8 Web GUI       │ Rate        1.0 KiB/s                       Rate        3.0 KiB/s                    │
+   9 System        │ Sent        2.0 KiB                         Received    4.0 KiB                      │
                    │                                                                                      │
                    │ ● APPLICATION                                                                        │
                    │ │ chrome.exe                                                                         │

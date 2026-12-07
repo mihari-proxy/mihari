@@ -132,7 +132,7 @@ func prepareMigration(ctx context.Context, opts migrationOptions) (*preparedMigr
 		return nil
 	}
 
-	top, err := opts.Source.List(ctx, ".")
+	top, err := migrationSourceTop(ctx, opts.Source)
 	if err != nil {
 		return fail(err)
 	}
@@ -157,7 +157,7 @@ func prepareMigration(ctx context.Context, opts migrationOptions) (*preparedMigr
 			return fail(migrateInvalid("duplicate migration source entry"))
 		}
 		seenTop[name] = true
-		if migrationIgnoreTop[name] || entry.Kind == "socket" || entry.Kind == "fifo" {
+		if retainedTrafficHistory(entry) || migrationIgnoreTop[name] || entry.Kind == "socket" || entry.Kind == "fifo" {
 			continue
 		}
 		if !migrationAllowedTop[name] {
@@ -615,12 +615,12 @@ func verifyStationary(ctx context.Context, source migrationCapability, obs map[s
 			return migrateConflict("migration source changed during copy")
 		}
 	}
-	entries, err := source.List(ctx, ".")
+	entries, err := migrationSourceTop(ctx, source)
 	if err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		if migrationIgnoreTop[entry.Name] || entry.Kind == "socket" || entry.Kind == "fifo" {
+		if retainedTrafficHistory(entry) || migrationIgnoreTop[entry.Name] || entry.Kind == "socket" || entry.Kind == "fifo" {
 			continue
 		}
 		if !migrationAllowedTop[entry.Name] {
@@ -628,6 +628,31 @@ func verifyStationary(ctx context.Context, source migrationCapability, obs map[s
 		}
 	}
 	return nil
+}
+
+// Only the cross-root source scan skips history contents. Other users of the
+// same capability, including staged tree verification, retain content hashes.
+func migrationSourceTop(ctx context.Context, source migrationCapability) ([]migrationEntry, error) {
+	if native, ok := source.(interface {
+		sourceTop(context.Context) ([]migrationEntry, error)
+	}); ok {
+		return native.sourceTop(ctx)
+	}
+	return source.List(ctx, ".")
+}
+
+// Source history belongs to its original instance; the destination still treats it as business data.
+func retainedTrafficHistory(entry migrationEntry) bool {
+	return trafficHistoryName(entry.Name) && entry.Kind == "file" && !entry.Dir && !entry.NestedMount && entry.Nlink == 1
+}
+
+func trafficHistoryName(name string) bool {
+	switch name {
+	case "traffic.sqlite", "traffic.sqlite-journal", "traffic.sqlite-wal", "traffic.sqlite-shm":
+		return true
+	default:
+		return false
+	}
 }
 
 func targetHasBusiness(ctx context.Context, target migrationCapability) (bool, error) {
@@ -1005,8 +1030,10 @@ func decodeOnboardingBytes(raw []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	var persisted struct {
-		Schema   string `json:"schema"`
-		Complete bool   `json:"complete"`
+		Schema               string `json:"schema"`
+		Complete             bool   `json:"complete"`
+		TrafficEnabled       bool   `json:"traffic_enabled,omitempty"`
+		TrafficChoicePending bool   `json:"traffic_choice_pending,omitempty"`
 	}
 	if err := dec.Decode(&persisted); err != nil {
 		return migrateData("invalid onboarding state")
@@ -1028,6 +1055,8 @@ func decodeTUIBytes(raw []byte) error {
 	dec.DisallowUnknownFields()
 	defaults := preferences.DefaultProxyPreferences()
 	persisted := struct {
+		TrafficIncludeLAN  bool                                `json:"traffic_include_lan,omitempty"`
+		Traffic            *protocol.TrafficPreferences        `json:"traffic,omitempty"`
 		Performance        *preferences.PerformancePreferences `json:"performance,omitempty"`
 		Schema             string                              `json:"schema"`
 		ConnectionsColumns []string                            `json:"connections_columns"`
@@ -1042,6 +1071,11 @@ func decodeTUIBytes(raw []byte) error {
 	}
 	if persisted.Schema != "mihari.tui-preferences/v1" {
 		return migrateData("unsupported tui preferences schema")
+	}
+	if persisted.Traffic != nil {
+		if err := preferences.ValidateTraffic(*persisted.Traffic); err != nil {
+			return err
+		}
 	}
 	if persisted.Performance != nil {
 		if err := preferences.ValidatePerformance(*persisted.Performance); err != nil {

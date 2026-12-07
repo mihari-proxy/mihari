@@ -1,6 +1,7 @@
 package protocol
 
 type OnboardingStatus struct {
+	TrafficChoice *bool `json:"traffic_choice,omitempty"`
 	WarningOutcome
 	AllowLAN        bool   `json:"allow_lan,omitempty"`
 	Schema          string `json:"schema"`
@@ -13,7 +14,9 @@ type OnboardingStatus struct {
 }
 
 type OnboardingUpdateRequest struct {
-	AllowLAN *bool `json:"allow_lan,omitempty"`
+	// TrafficEnabled accompanies complete=true in setup mode. Endpoint and allow_lan fields must be omitted.
+	TrafficEnabled *bool `json:"traffic_enabled,omitempty"`
+	AllowLAN       *bool `json:"allow_lan,omitempty"`
 	// ExecutionMode optionally selects daemon-owned setup target execution.
 	ExecutionMode  string  `json:"execution_mode,omitempty"`
 	OperationID    string  `json:"operation_id"`

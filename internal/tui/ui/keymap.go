@@ -18,6 +18,8 @@ const (
 )
 
 const (
+	// ModeTrafficRange identifies the custom date editor on the Stats page.
+	ModeTrafficRange = "traffic-range"
 	// ModeSearch is the in-page filter field on Connections, Rules, and Logs.
 	ModeSearch    = "search"
 	ModeDetail    = "detail"
@@ -80,7 +82,7 @@ func Catalog() []KeyBinding {
 		{Keys: []string{"up", "down"}, Display: "↑/↓", Label: "select a routing mode", Footer: "↑/↓ select", Scope: ScopeMode, Mode: ModeRouting},
 		{Keys: []string{"enter"}, Display: "Enter", Label: "apply the selected mode", Footer: "Enter apply", Scope: ScopeMode, Mode: ModeRouting},
 		{Keys: []string{"esc"}, Display: "Esc", Label: "cancel mode selection", Footer: "Esc cancel", Scope: ScopeMode, Mode: ModeRouting},
-		{Keys: []string{"1", "2", "3", "4", "5", "6", "7", "8"}, Display: "1–8", Label: "jump to a rail page outside text input", Scope: ScopeGlobal},
+		{Keys: []string{"1", "2", "3", "4", "5", "6", "7", "8", "9"}, Display: "1–9", Label: "jump to a rail page outside text input", Scope: ScopeGlobal},
 		{Keys: []string{"?"}, Display: "?", Label: "this help", Footer: "? help", Scope: ScopeGlobal},
 		{Keys: []string{"q"}, Display: "q", Label: "quit outside text input", Footer: "q quit", Scope: ScopeGlobal},
 		{Keys: []string{"ctrl+c"}, Display: "Ctrl+C", Label: "quit always", Scope: ScopeGlobal},
@@ -97,6 +99,12 @@ func Catalog() []KeyBinding {
 		{Keys: []string{"up", "down", "left", "right"}, Display: "↑/↓/←/→", Label: "move; at a group header, → focuses Locate and ← returns to the header", Scope: ScopePage, Page: PageProxies},
 		{Keys: []string{"pgup", "pgdown"}, Display: "PgUp/PgDn", Label: "page through groups and node cards", Scope: ScopePage, Page: PageProxies},
 
+		{Keys: []string{"up", "down", "tab", "shift+tab"}, Display: "↑/↓ · Tab", Label: "select a control, column header or data row", Scope: ScopePage, Page: PageTraffic},
+		{Keys: []string{"left", "right", "enter", "space"}, Display: "←/→ · Enter/Space", Label: "cycle a control; press Enter to sort or inspect a row", Footer: "Enter inspect/sort", Scope: ScopePage, Page: PageTraffic},
+		{Keys: []string{"tab", "shift+tab", "up", "down"}, Display: "Tab/↑/↓", Label: "switch date field", Footer: "Tab field", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficRange},
+		{Keys: []string{"enter"}, Display: "Enter", Label: "advance to the end date or apply the range", Footer: "Enter next/apply", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficRange},
+		{Keys: []string{"esc"}, Display: "Esc", Label: "discard range changes", Footer: "Esc cancel", Scope: ScopeMode, Page: PageTraffic, Mode: ModeTrafficRange},
+		{Keys: []string{"pgup", "pgdown"}, Display: "PgUp/PgDn", Label: "previous or next ranking page", Footer: "PgUp/PgDn page", Scope: ScopePage, Page: PageTraffic},
 		{Keys: []string{"/"}, Display: "/", Label: "search from page content", Footer: "/ search · Ctrl+F", Scope: ScopePage, Page: PageConnections},
 		{Keys: []string{"ctrl+f"}, Display: "Ctrl+F", Label: "focus search from the rail or page content", Scope: ScopePage, Page: PageConnections},
 		{Keys: []string{"x"}, Display: "x", Label: "close the focused connection", Footer: "x close", Scope: ScopePage, Page: PageConnections},
@@ -290,7 +298,7 @@ func renderPageFooter(page PageID, mode string, opt FooterOpt) string {
 	switch mode {
 	case ModeSubscriptionInput, ModeSubscriptionSubmit, ModeSubscriptionSaving, ModeSubscriptionCycle, ModeSubscriptionUnknown, ModeSubscriptionWaiting, ModeSubscriptionConfirm, ModeSubscriptionAction, ModeSubscriptionActionWaiting:
 		return joinFooter(footerTokens(func(b KeyBinding) bool { return b.Mode == mode }))
-	case ModeSearch, ModeLogFilter:
+	case ModeSearch, ModeLogFilter, ModeTrafficRange:
 		tokens := footerTokens(func(b KeyBinding) bool {
 			return b.Mode == mode && (b.Page == "" || b.Page == page)
 		})
@@ -412,6 +420,8 @@ func RenderHelp(active PageID, mode string) string {
 // modeTitle supplies the heading for a contextual shortcut group.
 func modeTitle(mode string) string {
 	switch mode {
+	case ModeTrafficRange:
+		return "Custom time range"
 	case ModeRouting:
 		return "Routing Mode"
 	case ModePanelMenu:

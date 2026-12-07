@@ -19,6 +19,10 @@ An open-source terminal alternative to graphical Mihomo / Clash clients such as 
 
 ![Overview](assets/overview.png)
 
+**Stats** sits next to Connections. Choose a time range, outbound and grouping to see upload and download by program, proxy node, source IP or configured egress. Enter on a program opens its node and process breakdown. Enter on a column header cycles its sort order. **Include LAN** filters saved history and remembers your choice. The core total covers the whole instance. Short-lived connections can fall between samples, and unresolved sources and processes have their own rows.
+
+New installations offer traffic history in Setup, enabled by default. Upgrades retain their prior choice and installations predating Stats start with collection off. F4 controls collection, the 5/15/30-second sampling interval and retention in local calendar days (default 30). Stopping collection freezes **Data as of** and keeps saved history available. Instance managers share this history through local IPC. The selected egress describes the configured interface. Older versions with strict preference/onboarding decoders may reject the new fields when downgrading; restore compatible settings from a stopped backup. Cross-root installation migration leaves the history with its source instance and refuses a destination that already contains a statistics database or journal. Reinstalling against the same data root preserves the history.
+
 Overview's Core card shortens its traffic charts to keep each speed and its unit together on the chart line.
 
 The Subscriptions page keeps fixed status and schedule labels, including `Retry pending`, complete in visible columns; narrow windows hide lower-priority columns first.
@@ -194,7 +198,7 @@ F2 keeps each occurrence as a separate record, with severity colors and a highli
 
 F2 clipboard writes run in the background so the dialog stays responsive. An OSC 52 handoff remains unconfirmed and keeps history-availability notices visible. Under sudo on Linux, Wayland copying prefers the invoking session's usable display socket; if it cannot be found, discovery requires exactly one usable socket. The privileged `runuser` helper is resolved only from fixed absolute system paths, including system profiles. Other local sessions use the system clipboard tool.
 
-A single CGO-free static binary (< 15 MB) contains everything, with built-in GitHub Releases self-update and local GeoIP resolution.
+A single CGO-free binary includes the embedded traffic-history database driver, with built-in GitHub Releases self-update and local GeoIP resolution.
 
 Updates retain retired Mihari/mihomo binaries and completed transaction leftovers for a later startup. The daemon cleans its core files; daemon and TUI startup also try to clean leftovers beside the current Mihari executable. Busy files or other cleanup failures stay for the next startup and appear as warnings in **F2**, without failing the update or startup. Consecutive core updates remain available. Ordinary CLI queries do not trigger cleanup; interrupted recovery material and user backups are preserved.
 

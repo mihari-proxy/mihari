@@ -2,12 +2,12 @@
    1 Overview
    2 Proxies       ╭────────────────────────────────────────────────╮
    3 Conns         │                                                │
-   4 Rules         │  Edit subscription                             │
-   5 Logs          │                                                │
- › 6 Subs          │    Name          Example                       │
-   7 Web GUI       │    URL                                         │
-   8 System        │    https://example.test/subscription/sample-…  │
-                   │    Interval      Global · 12h  ns/us/ms/s/m/h  │
+   4 Stats         │  Edit subscription                             │
+   5 Rules         │                                                │
+   6 Logs          │    Name          Example                       │
+ › 7 Subs          │    URL                                         │
+   8 Web GUI       │    https://example.test/subscription/sample-…  │
+   9 System        │    Interval      Global · 12h  ns/us/ms/s/m/h  │
                    │    Auto refresh  ‹ On ›                        │
                    │    Mode          ‹ PROXY ›                     │
                    │                                                │

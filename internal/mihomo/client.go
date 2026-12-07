@@ -183,6 +183,19 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		}
 	}()
 	status := response.StatusCode
+	if snapshot, ok := output.(*statisticsSnapshot); ok && status >= 200 && status < 300 {
+		if response.ContentLength > maxStatisticsBytes {
+			return fail(protocol.CodeDataFailure, "read mihomo statistics snapshot", "read", status, nil, ErrStatisticsTooLarge)
+		}
+		input := &statisticsReader{Reader: response.Body}
+		if err := snapshot.read(input); err != nil {
+			if input.readErr != nil {
+				return fail(protocol.CodeUpstreamFailure, "read mihomo statistics response", "read", status, nil, input.readErr)
+			}
+			return fail(protocol.CodeDataFailure, "read mihomo statistics snapshot", "decode", status, nil, err)
+		}
+		return nil
+	}
 	readLimit := int64(maxResponseSize + 1)
 	if status < 200 || status >= 300 {
 		readLimit = diagnostics.MaxHTTPBodyBytes + 1

@@ -32,18 +32,21 @@ func settingsSectionLabel(id ui.PageID) string {
 }
 
 type pageSettingsDialog struct {
-	originalPerformance, draftPerformance protocol.PerformancePreferences
-	pages                                 []ui.PageID
-	expanded                              map[ui.PageID]bool
-	directory                             int
-	area                                  int // directory, configuration, Cancel, Save
-	focus                                 settingsFocus
-	scroll                                int
-	original, draft                       protocol.ProxyPreferences
-	saving                                bool
-	showDone                              bool
-	saveClock                             time.Time
-	err                                   string
+	originalTraffic, draftTraffic                         protocol.TrafficPreferences
+	editingRetention, retentionSelected, confirmRetention bool
+	retentionInput                                        string
+	originalPerformance, draftPerformance                 protocol.PerformancePreferences
+	pages                                                 []ui.PageID
+	expanded                                              map[ui.PageID]bool
+	directory                                             int
+	area                                                  int // directory, configuration, Cancel, Save
+	focus                                                 settingsFocus
+	scroll                                                int
+	original, draft                                       protocol.ProxyPreferences
+	saving                                                bool
+	showDone                                              bool
+	saveClock                                             time.Time
+	err                                                   string
 }
 
 func newPageSettings(page ui.PageID, prefs protocol.TUIPreferences) *pageSettingsDialog {
@@ -53,7 +56,7 @@ func newPageSettings(page ui.PageID, prefs protocol.TUIPreferences) *pageSetting
 		expanded[id] = true
 	}
 	d := &pageSettingsDialog{pages: pages, expanded: expanded, area: 1,
-		original: prefs.EffectiveProxies(), draft: prefs.EffectiveProxies(), originalPerformance: prefs.EffectivePerformance(), draftPerformance: prefs.EffectivePerformance()}
+		originalTraffic: prefs.EffectiveTraffic(), draftTraffic: prefs.EffectiveTraffic(), original: prefs.EffectiveProxies(), draft: prefs.EffectiveProxies(), originalPerformance: prefs.EffectivePerformance(), draftPerformance: prefs.EffectivePerformance()}
 	for i, id := range d.pages {
 		if id == page {
 			d.directory = i
@@ -71,7 +74,7 @@ func (d *pageSettingsDialog) rows() []settingsFocus {
 		if id == performanceSection && d.expanded[id] {
 			rows = append(rows, settingsFocus{i, 0}, settingsFocus{i, 1})
 		}
-		if id == ui.PageProxies && d.expanded[id] {
+		if (id == ui.PageTraffic || id == ui.PageProxies) && d.expanded[id] {
 			rows = append(rows, settingsFocus{i, 0}, settingsFocus{i, 1}, settingsFocus{i, 2})
 		}
 	}
@@ -82,11 +85,25 @@ func (d *pageSettingsDialog) key(key string) ModalAction {
 	if d.saving {
 		return ModalNone
 	}
+	if d.confirmRetention {
+		switch key {
+		case "enter":
+			d.confirmRetention = false
+			return ModalConfirm
+		case "esc":
+			d.confirmRetention = false
+		}
+		return ModalNone
+	}
+	if d.editingRetention {
+		d.editRetention(key)
+		return ModalNone
+	}
 	switch key {
 	case "esc":
 		return ModalClose
 	case "ctrl+s":
-		return ModalConfirm
+		return d.confirmSave()
 	case "]", "[":
 		for _, id := range d.pages {
 			d.expanded[id] = key == "]"
@@ -118,6 +135,9 @@ func (d *pageSettingsDialog) key(key string) ModalAction {
 			d.focus, d.area = settingsFocus{d.directory, -1}, 1
 		}
 	case 1:
+		if d.pages[d.focus.section] == ui.PageTraffic && d.focus.field >= 0 && d.trafficKey(key) {
+			return ModalNone
+		}
 		switch key {
 		case "left", "right":
 			if d.pages[d.focus.section] == performanceSection && d.focus.field == 1 {
@@ -130,7 +150,7 @@ func (d *pageSettingsDialog) key(key string) ModalAction {
 					d.draftPerformance.ObservationReuseSeconds = next
 					d.clearSaveFeedback()
 				}
-			} else if d.focus.field == 2 {
+			} else if d.pages[d.focus.section] == ui.PageProxies && d.focus.field == 2 {
 				delta := 1
 				if key == "left" {
 					delta = -1
@@ -183,7 +203,7 @@ func (d *pageSettingsDialog) key(key string) ModalAction {
 			if d.area == 2 {
 				return ModalClose
 			}
-			return ModalConfirm
+			return d.confirmSave()
 		}
 	}
 	return ModalNone
@@ -202,6 +222,20 @@ func (d *pageSettingsDialog) view(width, height int) string {
 	hintText := pageSettingsHint(numeric)
 	if d.pages[d.focus.section] == performanceSection && d.focus.field == 1 {
 		hintText = strings.ReplaceAll(hintText, "(1–50)", "(0–5)")
+	}
+	if d.pages[d.focus.section] == ui.PageTraffic && d.area == 1 {
+		switch d.focus.field {
+		case 1:
+			hintText = "←/→ choose 5, 15 or 30 seconds"
+		case 2:
+			hintText = fmt.Sprintf("Enter edit retention (1–%d days)", protocol.MaxTrafficRetentionDays)
+		}
+	}
+	if d.editingRetention {
+		hintText = "Type days  Backspace delete  Enter apply  Esc cancel"
+	}
+	if d.confirmRetention {
+		hintText = "Enter confirm shorter retention  Esc keep editing"
 	}
 	hint := wrapPageSettingsHint(hintText, inner)
 	rowsHeight := max(1, min(19, height-10-strings.Count(hint, "\n")))
@@ -225,6 +259,19 @@ func (d *pageSettingsDialog) view(width, height int) string {
 		right = append(right, ui.TruncateVisible(line, rightWidth))
 		if d.expanded[id] {
 			switch id {
+			case ui.PageTraffic:
+				for field, label := range []string{"Collect traffic history", "Sample interval (seconds)", "Retention (days)"} {
+					value := d.trafficValue(field)
+					labelWidth := rightWidth - 6 - lipgloss.Width(value)
+					text := "    " + ui.PadCell(ui.TruncateVisible(label, labelWidth), labelWidth, ui.AlignLeft) + "  " + value
+					if d.focus == (settingsFocus{i, field}) {
+						focusLine = len(right)
+						if d.area == 1 {
+							text = theme.RowFocus.Render(text)
+						}
+					}
+					right = append(right, text)
+				}
 			case performanceSection:
 				for field, label := range []string{"Controller owner detection", "Observation reuse (seconds)"} {
 					value := "[ ]"
@@ -354,6 +401,8 @@ func (d *pageSettingsDialog) clearSaveFeedback() {
 
 func (d *pageSettingsDialog) saveStatus(theme ui.Theme, width int) string {
 	switch {
+	case d.confirmRetention:
+		return theme.Danger.Render(fmt.Sprintf("Delete history older than %d days at next cleanup?", d.draftTraffic.RetentionDays))
 	case d.saving:
 		clock := d.saveClock
 		if clock.IsZero() {
@@ -410,7 +459,7 @@ func (model *Model) savePageSettings() tea.Cmd {
 	if d == nil || d.saving {
 		return nil
 	}
-	if d.draft == d.original && d.draftPerformance == d.originalPerformance {
+	if d.draft == d.original && d.draftPerformance == d.originalPerformance && d.draftTraffic == d.originalTraffic {
 		d.showDone = true
 		d.err = ""
 		return nil
@@ -420,7 +469,7 @@ func (model *Model) savePageSettings() tea.Cmd {
 		d.err = "Page settings unavailable; wait for the daemon"
 		return nil
 	}
-	if model.preferences.EffectiveProxies() != d.original || model.preferences.EffectivePerformance() != d.originalPerformance {
+	if model.preferences.EffectiveProxies() != d.original || model.preferences.EffectivePerformance() != d.originalPerformance || (d.draftTraffic != d.originalTraffic && model.preferences.EffectiveTraffic() != d.originalTraffic) {
 		d.showDone = false
 		d.err = "Page settings changed elsewhere; reopen to review"
 		return nil
@@ -438,6 +487,16 @@ func (model *Model) savePageSettings() tea.Cmd {
 		value := d.draftPerformance
 		performance = &value
 	}
+	var traffic *protocol.TrafficPreferences
+	if d.draftTraffic != d.originalTraffic {
+		if model.preferences.Traffic == nil {
+			d.saving = false
+			d.err = "Upgrade daemon to change traffic settings"
+			return nil
+		}
+		value := d.draftTraffic
+		traffic = &value
+	}
 	epoch, generation := model.statusEpoch, model.preferencesGeneration
 	client := model.preferencesClient
 	parent := model.pageCtx
@@ -448,7 +507,7 @@ func (model *Model) savePageSettings() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 		defer cancel()
-		prefs, err := client.UpdateTUIPreferences(ctx, protocol.UpdateTUIPreferencesRequest{OperationID: id, IfRevision: &revision, Proxies: &draft, Performance: performance})
+		prefs, err := client.UpdateTUIPreferences(ctx, protocol.UpdateTUIPreferencesRequest{OperationID: id, IfRevision: &revision, Proxies: &draft, Performance: performance, Traffic: traffic})
 		return pageSettingsSavedMsg{dialog: d, preferences: prefs, err: err, epoch: epoch, generation: generation}
 	}
 }
@@ -462,6 +521,9 @@ func (model *Model) applyPreferences(prefs protocol.TUIPreferences) {
 		ctrl.setPolicy(prefs.EffectivePerformance())
 	}
 	if page, ok := model.pages[ui.PageConnections].(*connectionspage.Model); ok {
+		page.SetPreferences(prefs)
+	}
+	if page, ok := model.pages[ui.PageTraffic].(interface{ SetPreferences(protocol.TUIPreferences) }); ok {
 		page.SetPreferences(prefs)
 	}
 	if page, ok := model.pages[ui.PageProxies].(*proxypage.Model); ok {
@@ -492,6 +554,8 @@ func (model *Model) updatePageSettings(message tea.Msg) (tea.Cmd, bool) {
 				saved.dialog.err = ""
 				saved.dialog.original = saved.preferences.EffectiveProxies()
 				saved.dialog.draft = saved.dialog.original
+				saved.dialog.originalTraffic = saved.preferences.EffectiveTraffic()
+				saved.dialog.draftTraffic = saved.dialog.originalTraffic
 				saved.dialog.originalPerformance = saved.preferences.EffectivePerformance()
 				saved.dialog.draftPerformance = saved.dialog.originalPerformance
 			} else {

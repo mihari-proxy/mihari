@@ -213,14 +213,16 @@ func TestServiceUninstall_WithoutPurgeKeepsExistingAction(t *testing.T) {
 	t.Cleanup(func() { elevate.Check = prev })
 	elevate.Check = func() bool { return true }
 	var action string
+	purger := &fakePurgeUninstaller{unmatchedErr: errors.New("ordinary uninstall entered purge preflight")}
 	exit := Execute(context.Background(), []string{"service", "uninstall", "--json"}, io.Discard, &bytes.Buffer{}, Dependencies{
+		Uninstaller: purger,
 		ServiceAction: func(_ context.Context, got string) error {
 			action = got
 			return nil
 		},
 	})
-	if exit != ExitOK || action != "uninstall" {
-		t.Fatalf("exit=%d action=%q", exit, action)
+	if exit != ExitOK || action != "uninstall" || purger.calls != 0 || purger.forceCalls != 0 {
+		t.Fatalf("exit=%d action=%q purge calls=%d force calls=%d", exit, action, purger.calls, purger.forceCalls)
 	}
 }
 

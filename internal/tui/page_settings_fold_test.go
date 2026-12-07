@@ -45,13 +45,13 @@ func TestPageSettings_OpenExpandsEverySectionAndKeepsSourceVisible(t *testing.T)
 	if m.pageSettings.area != 1 || m.pageSettings.directory != 2 || m.pageSettings.focus != (settingsFocus{2, -1}) {
 		t.Fatalf("open focus area=%d dir=%d focus=%+v", m.pageSettings.area, m.pageSettings.directory, m.pageSettings.focus)
 	}
-	if got := strings.Count(ansi.Strip(m.pageSettings.view(120, 40)), "No settings available yet"); got != 7 {
+	if got := strings.Count(ansi.Strip(m.pageSettings.view(120, 40)), "No settings available yet"); got != 5 {
 		t.Fatalf("placeholders=%d", got)
 	}
 
 	m = openPageSettings(t, ui.PageSystem)
 	plain := ansi.Strip(m.pageSettings.view(72, 22))
-	if !strings.Contains(plain, "› ▾ System") || strings.Count(plain, "No settings available yet") != 5 {
+	if !strings.Contains(plain, "› ▾ System") || strings.Count(plain, "No settings available yet") != 4 {
 		t.Fatalf("source header is not the visible end of the list:\n%s", plain)
 	}
 	if lipgloss.Width(m.pageSettings.view(72, 22)) > 72 || lipgloss.Height(m.pageSettings.view(72, 22)) > 22 {

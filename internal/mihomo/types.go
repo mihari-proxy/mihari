@@ -28,14 +28,15 @@ type Proxies struct {
 type Delays map[string]uint16
 
 type Connection struct {
-	ID       string             `json:"id"`
-	Start    time.Time          `json:"start,omitempty"`
-	Upload   int64              `json:"upload"`
-	Download int64              `json:"download"`
-	Chains   []string           `json:"chains,omitempty"`
-	Rule     string             `json:"rule,omitempty"`
-	RulePay  string             `json:"rulePayload,omitempty"`
-	Metadata ConnectionMetadata `json:"metadata,omitempty"`
+	ID             string             `json:"id"`
+	Start          time.Time          `json:"start,omitempty"`
+	Upload         int64              `json:"upload"`
+	Download       int64              `json:"download"`
+	Chains         []string           `json:"chains,omitempty"`
+	ProviderChains []string           `json:"providerChains,omitempty"`
+	Rule           string             `json:"rule,omitempty"`
+	RulePay        string             `json:"rulePayload,omitempty"`
+	Metadata       ConnectionMetadata `json:"metadata,omitempty"`
 }
 
 type ConnectionMetadata struct {
@@ -48,6 +49,8 @@ type ConnectionMetadata struct {
 	Host              string `json:"host,omitempty"`
 	Process           string `json:"process,omitempty"`
 	ProcessPath       string `json:"processPath,omitempty"`
+	InboundIP         string `json:"inboundIP,omitempty"`
+	InboundPort       string `json:"inboundPort,omitempty"`
 	InboundName       string `json:"inboundName,omitempty"`
 	InboundUser       string `json:"inboundUser,omitempty"`
 	SniffHost         string `json:"sniffHost,omitempty"`

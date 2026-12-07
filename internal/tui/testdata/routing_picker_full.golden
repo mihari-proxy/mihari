@@ -2,12 +2,12 @@
    1 Overview
  › 2 Proxies
    3 Conns
-   4 Rules
-   5 Logs                       ╭────────────────────────────────────────────────────╮
-   6 Subs                       │                                                    │
-   7 Web GUI                    │  Routing Mode                                      │
-   8 System                     │  Choose how traffic leaves mihomo                  │
-                                │                                                    │
+   4 Stats
+   5 Rules                      ╭────────────────────────────────────────────────────╮
+   6 Logs                       │                                                    │
+   7 Subs                       │  Routing Mode                                      │
+   8 Web GUI                    │  Choose how traffic leaves mihomo                  │
+   9 System                     │                                                    │
                                 │     Rule  Current                                  │
                                 │    Follow routing rules                            │
                                 │                                                    │

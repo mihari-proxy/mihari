@@ -25,6 +25,7 @@ import (
 	"github.com/mihari-proxy/mihari/internal/preferences"
 	"github.com/mihari-proxy/mihari/internal/state"
 	"github.com/mihari-proxy/mihari/internal/supervisor"
+	"github.com/mihari-proxy/mihari/internal/traffic"
 	"github.com/mihari-proxy/mihari/internal/tundetect"
 )
 
@@ -173,6 +174,46 @@ func TestOnboarding_SettingsAndStateCommitBeforePublish(t *testing.T) {
 	}
 	if len(warnings) != 1 || warnings[0] != "onboarding parent directory sync failed after commit: C:\\sensitive\\onboarding.json" {
 		t.Fatalf("warnings=%v", warnings)
+	}
+}
+
+func TestOnboarding_CommittedTrafficChoiceNotifiesCollectorOnRevisionConflict(t *testing.T) {
+	store := state.NewStore(state.Snapshot{Health: "ok"})
+	dir := t.TempDir()
+	service, err := onboarding.Open(onboarding.Options{
+		StatePath: filepath.Join(dir, "onboarding.json"), InitialSetupRequired: true, OfferTrafficChoice: true,
+		SaveState: func(_ string, saved onboarding.State) (config.CommitResult, error) {
+			if saved.Complete {
+				current := store.Load()
+				current.Revision++
+				store.Store(current)
+			}
+			return config.CommitResult{Committed: true}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefs, err := preferences.Open(filepath.Join(dir, "preferences.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager := newTestManager(Options{Store: store, Onboarding: service, Preferences: prefs})
+	var collectorSawEnabled bool
+	manager.trafficHistory = traffic.New(traffic.Options{Preferences: func() protocol.TrafficPreferences {
+		settings := manager.TUIPreferences().Traffic
+		collectorSawEnabled = settings.Enabled
+		return settings
+	}})
+	yes := true
+	revision := store.Load().Revision
+	_, err = manager.UpdateOnboarding(t.Context(), Operation{ID: "finish", IfRevision: &revision, ExecutionMode: protocol.ExecutionModeSetup}, onboarding.Update{Complete: &yes, TrafficEnabled: &yes})
+	var api protocol.APIError
+	if !errors.As(err, &api) || api.Code != protocol.CodeRevisionConflict || !service.State().TrafficEnabled {
+		t.Fatalf("expected conflict after committing the enabled baseline: %v, %+v", err, service.State())
+	}
+	if !collectorSawEnabled {
+		t.Fatal("collector did not receive the committed traffic choice")
 	}
 }
 

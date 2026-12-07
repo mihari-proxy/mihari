@@ -13,6 +13,7 @@ const DefaultObservationReuseSeconds = 3
 const MaxObservationReuseSeconds = 5
 
 type TUIPreferences struct {
+	Traffic     *TrafficPreferences     `json:"traffic,omitempty"`
 	Performance *PerformancePreferences `json:"performance,omitempty"`
 	WarningOutcome
 	Schema             string            `json:"schema"`
@@ -52,7 +53,17 @@ func (p TUIPreferences) EffectiveProxies() ProxyPreferences {
 	return value
 }
 
+// EffectiveTraffic supplies idle defaults for older daemon snapshots.
+func (p TUIPreferences) EffectiveTraffic() TrafficPreferences {
+	if p.Traffic != nil {
+		return *p.Traffic
+	}
+	return DefaultTrafficPreferences()
+}
+
 type UpdateTUIPreferencesRequest struct {
+	TrafficIncludeLAN  *bool                   `json:"traffic_include_lan,omitempty"`
+	Traffic            *TrafficPreferences     `json:"traffic,omitempty"`
 	Performance        *PerformancePreferences `json:"performance,omitempty"`
 	OperationID        string                  `json:"operation_id"`
 	IfRevision         *uint64                 `json:"if_revision,omitempty"`

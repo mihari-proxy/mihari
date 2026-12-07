@@ -2,12 +2,12 @@
    1 Overview  ╭───Controls───────────────────────────────────────────╮ 
    2 Proxies   │ Level: DEBUG+  Wrap: ● Off  Pause: ● Off  Export     │ 
    3 Conns     │ / Search…                                            │ 
-   4 Rules     ╰──────────────────────────────────────────────────────╯ 
- › 5 Logs      ╭───Logs───────────────────────────────────────────────╮ 
-   6 Subs      │   Time╭──────────────────────────────────────╮       │ 
-   7 Web GUI   │   ────│ Log levels                           │────── │ 
-   8 System    │ No mat│ › [x] Select all                     │       │ 
-               ╰───────│   [x] DEBUG                          │───────╯ 
+   4 Stats     ╰──────────────────────────────────────────────────────╯ 
+   5 Rules     ╭───Logs───────────────────────────────────────────────╮ 
+ › 6 Logs      │   Time╭──────────────────────────────────────╮       │ 
+   7 Subs      │   ────│ Log levels                           │────── │ 
+   8 Web GUI   │ No mat│ › [x] Select all                     │       │ 
+   9 System    ╰───────│   [x] DEBUG                          │───────╯ 
                        │   [x] INFO                           │   0/0   
                        │   [x] WARNING                        │         
                        │   [x] ERROR                          │         

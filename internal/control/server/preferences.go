@@ -46,7 +46,7 @@ func (s *Server) updateTUIPreferences(writer http.ResponseWriter, request *http.
 	if !s.decodeControlJSON(writer, request, &body) || !s.requireOperationID(request.Context(), writer, body.OperationID) {
 		return
 	}
-	update := preferences.Update{ConnectionsColumns: body.ConnectionsColumns, LogLevels: body.LogLevels}
+	update := preferences.Update{TrafficIncludeLAN: body.TrafficIncludeLAN, Traffic: body.Traffic, ConnectionsColumns: body.ConnectionsColumns, LogLevels: body.LogLevels}
 	if body.Performance != nil {
 		update.Performance = &preferences.PerformancePreferences{ControllerOwnerDetection: body.Performance.ControllerOwnerDetection, ObservationReuseSeconds: body.Performance.ObservationReuseSeconds}
 	}
@@ -65,7 +65,7 @@ func (s *Server) updateTUIPreferences(writer http.ResponseWriter, request *http.
 
 func tuiPreferencesDTO(value preferences.Preferences, revision uint64) protocol.TUIPreferences {
 	return protocol.TUIPreferences{
-		Schema: "mihari/v1", Revision: revision,
+		Schema: "mihari/v1", Revision: revision, Traffic: &value.Traffic,
 		Performance:        &protocol.PerformancePreferences{ControllerOwnerDetection: value.Performance.ControllerOwnerDetection, ObservationReuseSeconds: value.Performance.ObservationReuseSeconds},
 		ConnectionsColumns: append([]string(nil), value.ConnectionsColumns...),
 		Proxies:            &protocol.ProxyPreferences{ExtraLatency: value.Proxies.ExtraLatency, AutoLatencyTest: value.Proxies.AutoLatencyTest, LatencyTestConcurrency: value.Proxies.LatencyTestConcurrency},
