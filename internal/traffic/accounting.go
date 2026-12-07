@@ -11,6 +11,8 @@ import (
 
 // Scope identifies the running core and configuration in effect at observation.
 type Scope struct {
+	// ObservedAt is when the snapshot read completed, before enrichment.
+	ObservedAt                             time.Time
 	PID                                    int
 	Started                                time.Time
 	Subscription, SubscriptionName, Egress string

@@ -153,7 +153,7 @@ func (h *history) save(ctx context.Context, id string, b batch, stamp time.Time)
 	if saved == id {
 		return nil
 	}
-	if err = writeConnections(ctx, tx, b, false); err != nil {
+	if err = writeConnections(ctx, tx, b, nil); err != nil {
 		return fmt.Errorf("write sampled connections: %w", err)
 	}
 	if err = insertBatch(ctx, tx, b, false); err != nil {

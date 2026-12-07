@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/mihari-proxy/mihari/internal/mihomo"
 	"github.com/mihari-proxy/mihari/internal/state"
@@ -12,14 +13,18 @@ import (
 
 type trafficCatalogFixture struct {
 	*fakeController
-	node    string
-	failure error
+	node        string
+	failure     error
+	readCatalog func()
 }
 
 func (c trafficCatalogFixture) StatisticsSnapshot(context.Context) (mihomo.Connections, error) {
 	return mihomo.Connections{}, nil
 }
 func (c trafficCatalogFixture) Proxies(context.Context) (mihomo.Proxies, error) {
+	if c.readCatalog != nil {
+		c.readCatalog()
+	}
 	if c.failure != nil {
 		return mihomo.Proxies{}, c.failure
 	}
@@ -69,5 +74,17 @@ func TestTrafficSampler_OnlyStoppedCoreIsExpectedIdle(t *testing.T) {
 				t.Fatalf("core status %q without PID returned %v", status, err)
 			}
 		})
+	}
+}
+
+func TestTrafficSampler_ObservationPrecedesCatalogRefresh(t *testing.T) {
+	var catalogAt time.Time
+	before := time.Now()
+	store := state.NewStore(state.Snapshot{Core: state.CoreState{PID: 1, Status: "running"}, ActiveSubscription: "test"})
+	c := &trafficCatalogFixture{fakeController: &fakeController{}, readCatalog: func() { catalogAt = time.Now() }}
+	s := trafficSampler{m: New(Options{Store: store, Controller: c})}
+	scope, _, err := s.sample(t.Context())
+	if err != nil || scope.ObservedAt.Before(before) || scope.ObservedAt.After(catalogAt) {
+		t.Fatalf("snapshot observation %v, catalog refresh %v, err %v", scope.ObservedAt, catalogAt, err)
 	}
 }

@@ -173,10 +173,9 @@ func TestConnectionHistory_RateUsesConsecutiveSamples(t *testing.T) {
 		}
 	})
 	at := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
-	scope := Scope{PID: 1, Started: at}
-	var a accounting
 	for _, tc := range []struct {
 		name             string
+		prior            bool
 		elapsed          time.Duration
 		core             int
 		id               string
@@ -184,16 +183,23 @@ func TestConnectionHistory_RateUsesConsecutiveSamples(t *testing.T) {
 		known            bool
 		upRate, downRate int64
 	}{
-		{"baseline", 0, 1, "one", 10, 20, false, 0, 0},
-		{"irregular interval", 2500 * time.Millisecond, 1, "one", 25, 25, true, 6, 2},
-		{"idle", time.Second, 1, "one", 25, 25, true, 0, 0},
-		{"same timestamp", 0, 1, "one", 30, 30, false, 0, 0},
-		{"counter rollback", time.Second, 1, "one", 28, 35, false, 0, 0},
-		{"new connection", time.Second, 1, "two", 1, 1, false, 0, 0},
-		{"restarted core", time.Second, 2, "two", 8, 8, false, 0, 0},
+		{"baseline", false, 0, 1, "one", 10, 20, false, 0, 0},
+		{"irregular interval", true, 2500 * time.Millisecond, 1, "one", 25, 25, true, 6, 2},
+		{"idle", true, time.Second, 1, "one", 10, 20, true, 0, 0},
+		{"same timestamp", true, 0, 1, "one", 30, 30, false, 0, 0},
+		{"counter rollback", true, time.Second, 1, "one", 9, 35, false, 0, 0},
+		{"new connection", true, time.Second, 1, "two", 1, 1, false, 0, 0},
+		{"restarted core", true, time.Second, 2, "one", 30, 30, false, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			at = at.Add(tc.elapsed)
+			var a accounting
+			scope := Scope{PID: 1, Started: at}
+			if tc.prior {
+				prior := mihomo.Connection{ID: "one", Start: at, Upload: 10, Download: 20}
+				baseline := newBatch()
+				a.observe(at, scope, mihomo.Connections{UploadTotal: 500, DownloadTotal: 500, Connections: []mihomo.Connection{prior}}, &baseline)
+			}
+			at := at.Add(tc.elapsed)
 			scope.PID = tc.core
 			c := mihomo.Connection{ID: tc.id, Start: scope.Started, Upload: tc.up, Download: tc.down, Metadata: mihomo.ConnectionMetadata{SourceIP: "127.0.0.1"}}
 			b := newBatch()

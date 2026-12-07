@@ -50,9 +50,32 @@ const connectionView = `WITH samples AS (
  LEFT JOIN preview_resolved r ON s.pending=r.key
 ) `
 
-func writeConnections(ctx context.Context, tx *sql.Tx, b batch, preview bool) (resultErr error) {
+type connectionPreview struct {
+	query    protocol.TrafficQuery
+	from, to int64
+}
+
+// accepts checks the immutable dimensions before encoding a pending snapshot.
+// SQLite applies the process filter after joining resolutions from every batch.
+func (p *connectionPreview) accepts(f fact) bool {
+	if f.Minute < p.from || f.Minute > p.to || (f.Kind != "local" && !(p.query.IncludeLAN && f.Kind == "lan")) {
+		return false
+	}
+	if p.query.Outbound != "all" && f.Outbound != p.query.Outbound {
+		return false
+	}
+	return p.matches("program", f.ProgramKey) && p.matches("source", f.Source) &&
+		p.matches("egress", f.Egress) && (f.Pending != "" || p.matches("process", f.Instance))
+}
+
+func (p *connectionPreview) matches(dimension, value string) bool {
+	key, filtered := p.query.Filters[dimension]
+	return !filtered || key == value
+}
+
+func writeConnections(ctx context.Context, tx *sql.Tx, b batch, preview *connectionPreview) (resultErr error) {
 	table := "connection_usage"
-	if preview {
+	if preview != nil {
 		table = "preview_connections"
 	}
 	if len(b.Connections) > 0 {
@@ -62,7 +85,13 @@ func writeConnections(ctx context.Context, tx *sql.Tx, b batch, preview bool) (r
 		}
 		defer func() { resultErr = errors.Join(resultErr, stmt.Close()) }()
 		for key, sample := range b.Connections {
+			if preview != nil && !preview.accepts(key.fact) {
+				continue
+			}
 			nk, nl := nodeIdentity(key.Dimensions)
+			if preview != nil && !preview.matches("node", nk) {
+				continue
+			}
 			conn := connection.Observe(sample.connection)
 			conn.RateObserved = sample.rateObserved
 			conn.UploadSpeed, conn.DownloadSpeed = sample.rate.Upload, sample.rate.Download
@@ -78,7 +107,7 @@ func writeConnections(ctx context.Context, tx *sql.Tx, b batch, preview bool) (r
 	}
 	if len(b.Closures) > 0 {
 		table := "connection_closures"
-		if preview {
+		if preview != nil {
 			table = "preview_closures"
 		}
 		stmt, err := tx.PrepareContext(ctx, "INSERT OR REPLACE INTO "+table+" VALUES(?,?,?)")
@@ -87,12 +116,16 @@ func writeConnections(ctx context.Context, tx *sql.Tx, b batch, preview bool) (r
 		}
 		defer func() { resultErr = errors.Join(resultErr, stmt.Close()) }()
 		for key, event := range b.Closures {
+			// Closures can describe already persisted samples, independently of the current batch.
+			if preview != nil && (event.minute < preview.from || event.at.Truncate(time.Minute).Unix() > preview.to) {
+				continue
+			}
 			if _, err := stmt.ExecContext(ctx, key, event.minute, event.at.UnixNano()); err != nil {
 				return err
 			}
 		}
 	}
-	if !preview {
+	if preview == nil {
 		for key, instance := range b.Resolved {
 			if _, err := tx.ExecContext(ctx, "UPDATE connection_usage SET pending='',instance=? WHERE pending=? AND pending<>''", instance, key); err != nil {
 				return err

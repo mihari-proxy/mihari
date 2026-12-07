@@ -100,14 +100,17 @@ func (h *history) report(ctx context.Context, q protocol.TrafficQuery, overlays 
 	if err != nil {
 		return out, err
 	}
+	lo, hi := q.From.Truncate(time.Minute).Unix(), q.To.Truncate(time.Minute).Unix()
+	var preview *connectionPreview
 	if q.Group == "connection" {
+		preview = &connectionPreview{query: q, from: lo, to: hi}
 		if _, err = tx.ExecContext(ctx, "CREATE TEMP TABLE preview_connections ("+connectionColumns+"); CREATE TEMP TABLE preview_closures ("+closureColumns+")"); err != nil {
 			return out, err
 		}
 	}
 	for _, pending := range overlays {
-		if q.Group == "connection" {
-			if err = writeConnections(ctx, tx, pending, true); err != nil {
+		if preview != nil {
+			if err = writeConnections(ctx, tx, pending, preview); err != nil {
 				return out, err
 			}
 		}
@@ -138,7 +141,6 @@ func (h *history) report(ctx context.Context, q protocol.TrafficQuery, overlays 
 	if first.Valid {
 		out.Earliest = time.Unix(first.Int64, 0)
 	}
-	lo, hi := q.From.Truncate(time.Minute).Unix(), q.To.Truncate(time.Minute).Unix()
 	bounds := []any{lo, hi, lo, hi}
 	if err = tx.QueryRowContext(ctx, counterView+"SELECT coalesce(sum(up),0),coalesce(sum(down),0) FROM observations", bounds...).Scan(&out.Core.Upload, &out.Core.Download); err != nil {
 		return out, err

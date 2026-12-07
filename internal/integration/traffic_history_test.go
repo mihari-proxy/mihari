@@ -135,7 +135,8 @@ func TestTrafficHistory_IPCStopDrainsAttributionAndPreservesSQLite(t *testing.T)
 		return out
 	}
 	c, endpoint, stop := startHistoryDaemon(t, dir, core, resolve)
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	// Keep the test deadline below both explicit tick intervals.
+	ctx, cancel := context.WithTimeout(t.Context(), 14*time.Second)
 	defer cancel()
 	now := time.Now()
 	q := protocol.TrafficQuery{From: now.Add(-time.Minute), To: now.Add(time.Minute), Group: "process", Sort: "total", Outbound: "proxy"}
@@ -145,6 +146,8 @@ func TestTrafficHistory_IPCStopDrainsAttributionAndPreservesSQLite(t *testing.T)
 		t.Fatalf("unexpected authentication result: %v", err)
 	}
 	policy := protocol.DefaultTrafficPreferences()
+	// Force observations through policy changes, independently of the production default.
+	policy.IntervalSeconds = 30
 	apply := func(id string) {
 		t.Helper()
 		if _, err := c.UpdateTUIPreferences(ctx, protocol.UpdateTUIPreferencesRequest{OperationID: id, Traffic: &policy}); err != nil {
@@ -174,7 +177,7 @@ func TestTrafficHistory_IPCStopDrainsAttributionAndPreservesSQLite(t *testing.T)
 	apply("enable-history")
 	waitReport(func(r protocol.TrafficReport) bool { return r.Enabled && !r.LastSample.IsZero() })
 	// Changing interval triggers a fresh snapshot without waiting for a wall-clock tick.
-	policy.IntervalSeconds = 30
+	policy.IntervalSeconds = 15
 	apply("change-interval")
 	select {
 	case <-entered:
