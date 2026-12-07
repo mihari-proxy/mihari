@@ -7,6 +7,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	lipgloss "charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	controlclient "github.com/mihari-proxy/mihari/internal/control/client"
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
@@ -99,14 +100,14 @@ func TestHistoricalDetailSharesConnsPaneGeometry(t *testing.T) {
 	record := protocol.Connection{ID: "browser-connection", Upload: 123, Metadata: protocol.ConnectionMetadata{Host: "same.example", Process: "browser", ProcessPath: "/bin/browser"}, Chains: []string{"Tokyo"}, Rule: "MATCH"}
 	m.detail = &rankDetail{query: protocol.TrafficQuery{Group: "connection"}, report: protocol.TrafficReport{Count: 1, Connections: []protocol.TrafficConnection{{Connection: record}}}}
 
-	first := ansi.Strip(m.overlayDetails(""))
+	first := ansi.Strip(m.View())
 	for _, want := range []string{"browser", "Tokyo", "same.example"} {
 		if !strings.Contains(first, want) {
 			t.Errorf("first level missing %q", want)
 		}
 	}
 	m.detail.connection = connections.NewSampledDetail(protocol.TrafficConnection{Connection: record})
-	frame := ansi.Strip(m.overlayDetails(""))
+	frame := ansi.Strip(m.View())
 	for _, label := range []string{"APPLICATION", "ROUTING", "OUTBOUND", "DESTINATION", "Connection ID", "browser-connection"} {
 		if !strings.Contains(frame, label) {
 			t.Errorf("missing %s", label)
@@ -141,7 +142,7 @@ func TestDetailHintsMatchAvailableActionsAndUsagePrecision(t *testing.T) {
 	if strings.Contains(m.FooterHints(), "Enter inspect") || strings.Contains(help(), "inspect a sampled connection") {
 		t.Fatal("unavailable inspect advertised")
 	}
-	if got := ansi.Strip(m.overlayDetails("")); !strings.Contains(got, "1.0 PiB") {
+	if got := ansi.Strip(m.View()); !strings.Contains(got, "1.0 PiB") {
 		t.Fatal(got)
 	}
 	m.detail.query.Group = "connection"
@@ -182,8 +183,8 @@ func TestGroupDetailsUseConnsSectionBorder(t *testing.T) {
 		return ""
 	}
 	frame := ui.RenderBorderedSection(m.theme, "Program details", "", m.width-4)
-	want := header(ui.CenterOverlay(m.theme, "", frame, m.width, m.height))
-	if got := header(m.overlayDetails("")); got != want {
+	want := header(lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, frame))
+	if got := header(m.View()); got != want {
 		t.Fatalf("detail frame must use the Conns border and title colors:\ngot %q\nwant %q", got, want)
 	}
 }

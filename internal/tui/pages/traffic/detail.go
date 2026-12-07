@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	lipgloss "charm.land/lipgloss/v2"
 	controlclient "github.com/mihari-proxy/mihari/internal/control/client"
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
 	"github.com/mihari-proxy/mihari/internal/traffic/usagefmt"
@@ -154,9 +155,12 @@ func (m *Model) detailGroups() []string {
 	return []string{"connection", "process", "program", "node"}
 }
 
-// overlayDetails clips both dialog layers to the Stats content pane.
-func (m *Model) overlayDetails(background string) string {
+// detailView centers the current dialog on a blank Stats pane, as Conns does.
+func (m *Model) detailView() string {
 	d := m.detail
+	if d.connection != nil {
+		return d.connection.View(m.width, m.height)
+	}
 	w := max(8, m.width-2)
 	inner := w - 4
 	tabs := []string{}
@@ -205,9 +209,5 @@ func (m *Model) overlayDetails(background string) string {
 	}
 	lines = append(lines, m.theme.Muted.Render(ui.TruncateVisible(position+hints+"  ·  Esc back", inner)))
 	frame := ui.RenderBorderedSection(m.theme, groupNames[m.group]+" details", strings.Join(lines, "\n"), w-2)
-	base := ui.CenterOverlay(m.theme, background, frame, m.width, m.height)
-	if d.connection != nil {
-		base = ui.CenterOverlay(m.theme, base, d.connection.Panel(m.width, m.height), m.width, m.height)
-	}
-	return base
+	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, frame)
 }

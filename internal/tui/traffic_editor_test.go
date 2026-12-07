@@ -105,7 +105,7 @@ func (statsDetailFixture) TrafficHistory(_ context.Context, q protocol.TrafficQu
 	return r, nil
 }
 
-func TestStatsKeyboardOpensGrayscaleDetailsAndRestoresRanking(t *testing.T) {
+func TestStatsDetailsClearContentAndRestoreRanking(t *testing.T) {
 	m := goldenModel(t, ui.PageTraffic, 110, 32)
 	p := trafficpage.New(&statsDetailFixture{}, func() (context.Context, context.CancelFunc) { return context.WithCancel(t.Context()) })
 	m.pages[ui.PageTraffic] = p
@@ -150,11 +150,17 @@ func TestStatsKeyboardOpensGrayscaleDetailsAndRestoresRanking(t *testing.T) {
 		}
 	}
 	verifyShell(first)
+	if view := ansi.Strip(first); strings.Contains(view, "Filters") || strings.Contains(view, "Programs ·") {
+		t.Fatalf("ranking still visible behind group details:\n%s", view)
+	}
 	if !strings.Contains(ansi.Strip(first), "Program details") {
 		t.Fatal(ansi.Strip(first))
 	}
 	deliver(tea.KeyPressMsg{Code: tea.KeyEnter})
 	verifyShell(m.View().Content)
+	if view := ansi.Strip(m.View().Content); strings.Contains(view, "Program details") || strings.Contains(view, "Filters") || strings.Contains(view, "Programs ·") {
+		t.Fatalf("parent still visible behind connection details:\n%s", view)
+	}
 	if view := ansi.Strip(m.View().Content); !strings.Contains(view, "Last observed") || !strings.Contains(view, ui.ConnectionDetailsTitle) {
 		t.Fatal(view)
 	}

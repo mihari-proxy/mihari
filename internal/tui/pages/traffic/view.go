@@ -25,6 +25,9 @@ func stamp(t time.Time) string {
 
 // View renders usage, filters and the ranking in reading order.
 func (m *Model) View() string {
+	if m.detail != nil {
+		return m.detailView()
+	}
 	controls := m.filterLines()
 	bar := ui.RenderBorderedSection(m.theme, "Filters", strings.Join(controls, "\n"), m.width-2)
 	title := "Usage"
@@ -46,9 +49,6 @@ func (m *Model) View() string {
 	}
 	top := ui.RenderBorderedSection(m.theme, title, strings.Join(usage, "\n"), m.width-2)
 	page := strings.Join([]string{top, bar, m.ranking(height)}, "\n")
-	if m.detail != nil {
-		return m.overlayDetails(page)
-	}
 	if m.menu != nil {
 		return m.overlayFilterMenu(page, len(usage)+3)
 	}
