@@ -187,7 +187,7 @@ func (m *Model) overlayDetails(background string) string {
 		hints += "  ·  Enter inspect"
 	}
 	lines = append(lines, m.theme.Muted.Render(ui.TruncateVisible(position+hints+"  ·  Esc back", inner)))
-	frame := ui.RenderBorderedSectionWithBorder(m.theme, groupNames[m.group]+" details", strings.Join(lines, "\n"), w-2, m.theme.ColorAccent)
+	frame := ui.RenderBorderedSection(m.theme, groupNames[m.group]+" details", strings.Join(lines, "\n"), w-2)
 	base := ui.CenterOverlay(m.theme, background, frame, m.width, m.height)
 	if d.connection != nil {
 		base = ui.CenterOverlay(m.theme, base, d.connection.Panel(m.width, m.height), m.width, m.height)

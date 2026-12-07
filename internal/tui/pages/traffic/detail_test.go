@@ -165,3 +165,24 @@ func TestUsageConnectionRowShowsRulePayloadAndProxyChain(t *testing.T) {
 		}
 	}
 }
+
+func TestGroupDetailsUseConnsSectionBorder(t *testing.T) {
+	m := New(nil, nil)
+	m.SetSize(88, 28)
+	m.detail = &rankDetail{query: protocol.TrafficQuery{Group: "connection"}}
+	header := func(view string) string {
+		t.Helper()
+		for _, line := range strings.Split(view, "\n") {
+			if strings.Contains(ansi.Strip(line), "Program details") {
+				return line
+			}
+		}
+		t.Fatal("missing group detail header")
+		return ""
+	}
+	frame := ui.RenderBorderedSection(m.theme, "Program details", "", m.width-4)
+	want := header(ui.CenterOverlay(m.theme, "", frame, m.width, m.height))
+	if got := header(m.overlayDetails("")); got != want {
+		t.Fatalf("detail frame must use the Conns border and title colors:\ngot %q\nwant %q", got, want)
+	}
+}
