@@ -6,7 +6,7 @@ import (
 )
 
 func TestPageIDsUseAcceptedRailOrder(t *testing.T) {
-	want := []PageID{PageOverview, PageProxies, PageConnections, PageRules, PageLogs, PageSubscriptions, PageWebGUI, PageSystem}
+	want := []PageID{PageOverview, PageProxies, PageConnections, PageTraffic, PageRules, PageLogs, PageSubscriptions, PageWebGUI, PageSystem}
 	if got := RailPages(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("pages=%v want=%v", got, want)
 	}

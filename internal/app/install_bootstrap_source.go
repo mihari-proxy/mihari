@@ -9,7 +9,7 @@ import (
 // recovery journal or business file was published. A nil observation means the
 // ordinary business migration rules must apply. Nothing is removed or copied.
 func observeBootstrapSource(ctx context.Context, source migrationCapability) (map[string]sourceObservation, error) {
-	top, err := source.List(ctx, ".")
+	top, err := migrationSourceTop(ctx, source)
 	if err != nil {
 		return nil, err
 	}

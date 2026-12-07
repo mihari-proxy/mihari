@@ -2,12 +2,12 @@
    1 Overview
    2 Proxies
    3 Conns
-   4 Rules
-   5 Logs
- › 6 Subs
-   7 Web GUI
-   8 System            ╭──────────────────────────────────────────────────────────────────────╮
-                       │                                                                      │
+   4 Stats
+   5 Rules
+   6 Logs
+ › 7 Subs
+   8 Web GUI           ╭──────────────────────────────────────────────────────────────────────╮
+   9 System            │                                                                      │
                        │  Add subscription                                                    │
                        │                                                                      │
                        │  › Name          Example                                             │

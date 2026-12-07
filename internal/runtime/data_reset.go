@@ -210,6 +210,7 @@ func (m *Manager) publishResetSnapshots(ctx context.Context, op Operation, setti
 	if m.onboarding != nil {
 		m.onboarding.ResetAfterDataClear()
 	}
+	m.notifyTrafficSettings()
 	m.loggingUnsaved = false
 	m.loggingObservation = loggingObservation{}
 	synchronized := true

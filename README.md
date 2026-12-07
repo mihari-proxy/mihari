@@ -19,6 +19,10 @@ An open-source terminal alternative to graphical Mihomo / Clash clients such as 
 
 ![Overview](assets/overview.png)
 
+**Stats** sits next to Connections. Choose a time range, outbound and grouping to see upload and download by program, proxy node, source IP or configured egress. Enter on a program opens its node and process breakdown. Enter on a column header cycles its sort order. **Include LAN** filters saved history and remembers your choice. The core total covers the whole instance. Short-lived connections can fall between samples, and unresolved sources and processes have their own rows.
+
+New installations offer traffic history in Setup, enabled by default. Upgrades retain their prior choice and installations predating Stats start with collection off. F4 controls collection, the 5/15/30-second sampling interval and retention in local calendar days (default 30). Stopping collection freezes **Data as of** and keeps saved history available. Instance managers share this history through local IPC. The selected egress describes the configured interface. Older versions with strict preference/onboarding decoders may reject the new fields when downgrading; restore compatible settings from a stopped backup. Cross-root installation migration leaves the history with its source instance and refuses a destination that already contains a statistics database or journal. Reinstalling against the same data root preserves the history.
+
 Overview's Core card shortens its traffic charts to keep each speed and its unit together on the chart line.
 
 The Subscriptions page keeps fixed status and schedule labels, including `Retry pending`, complete in visible columns; narrow windows hide lower-priority columns first.

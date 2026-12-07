@@ -143,6 +143,7 @@ type Model struct {
 	initial              protocol.OnboardingStatus
 	inputs               []textinput.Model
 	subscriptionInputs   []textinput.Model
+	trafficChoice        bool
 	focusedField         int
 	loading              bool
 	lastError            string
@@ -341,6 +342,9 @@ func (m *Model) Update(message tea.Msg) (ui.Page, tea.Cmd) {
 		m.refreshInPlace = false
 		if !preserve {
 			m.inputs = endpointInputs(typed.status)
+			if typed.status.TrafficChoice != nil {
+				m.trafficChoice = *typed.status.TrafficChoice
+			}
 		}
 		if len(m.subscriptionInputs) == 0 {
 			m.subscriptionInputs = subscriptionInputs()
@@ -643,6 +647,10 @@ func (m *Model) Update(message tea.Msg) (ui.Page, tea.Cmd) {
 			return m, m.updateGeoIP()
 		}
 	case stepReview:
+		if (key.String() == "space" || key.Code == tea.KeySpace) && m.status.TrafficChoice != nil {
+			m.trafficChoice = !m.trafficChoice
+			return m, nil
+		}
 		if key.String() == "enter" {
 			if m.endpointsChanged() {
 				m.step = stepEndpoints
@@ -836,6 +844,13 @@ func (m *Model) View() string {
 			"GeoIP        "+m.geoipSummary(),
 			"Service      "+m.serviceSummary(),
 			"", ui.SetupCompleteHelp)
+		if m.status.TrafficChoice != nil {
+			mark := "[ ]"
+			if m.trafficChoice {
+				mark = "[x]"
+			}
+			lines = append(lines, mark+" Record traffic history (Space to toggle)", "Local users who can manage this instance can view its history.")
+		}
 	}
 	if m.width > 0 {
 		return m.renderFrame(lines[3:])
@@ -1273,6 +1288,10 @@ func (m *Model) complete() tea.Cmd {
 	ctx, gen, operationID := m.beginExecution("Finishing setup")
 	request := protocol.OnboardingUpdateRequest{
 		OperationID: operationID, ExecutionMode: protocol.ExecutionModeSetup, Complete: &complete,
+	}
+	if m.status.TrafficChoice != nil {
+		chosen := m.trafficChoice
+		request.TrafficEnabled = &chosen
 	}
 	return func() tea.Msg {
 		status, err := m.client.UpdateOnboarding(ctx, request)

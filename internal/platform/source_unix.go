@@ -352,17 +352,24 @@ func (r *ReadOnlySource) ListNames(ctx context.Context, rel string) (names []str
 // Read observes one regular, single-link file and reads it with a strict bound.
 // Metadata is checked again after IO so concurrent rewrites cannot become a snapshot.
 func (r *ReadOnlySource) Read(ctx context.Context, rel string, limit int64) (entry SourceEntry, raw []byte, err error) {
-	return r.read(ctx, rel, limit, true)
+	return r.read(ctx, rel, limit, true, true)
 }
 
 // Stat observes metadata and hashes a bounded file without retaining its bytes.
 // It applies the same namespace, identity and mutation checks as Read.
 func (r *ReadOnlySource) Stat(ctx context.Context, rel string, limit int64) (SourceEntry, error) {
-	entry, _, err := r.read(ctx, rel, limit, false)
+	entry, _, err := r.read(ctx, rel, limit, false, true)
 	return entry, err
 }
 
-func (r *ReadOnlySource) read(ctx context.Context, rel string, limit int64, retain bool) (entry SourceEntry, raw []byte, err error) {
+// Inspect returns checked metadata for a source entry without reading file contents.
+// Use this for entries the migration owner deliberately leaves in the source tree.
+func (r *ReadOnlySource) Inspect(ctx context.Context, rel string) (SourceEntry, error) {
+	entry, _, err := r.read(ctx, rel, 1, false, false)
+	return entry, err
+}
+
+func (r *ReadOnlySource) read(ctx context.Context, rel string, limit int64, retain, hashContents bool) (entry SourceEntry, raw []byte, err error) {
 	done, err := r.begin(ctx)
 	if err != nil {
 		return entry, nil, err
@@ -441,6 +448,9 @@ func (r *ReadOnlySource) read(ctx context.Context, rel string, limit int64, reta
 		return entry, nil, err
 	}
 	entry.Mtime, entry.Ctime = sourceFileTimes(before)
+	if !hashContents {
+		return entry, nil, r.verify()
+	}
 	if entry.Size > limit {
 		return entry, nil, os.ErrInvalid
 	}

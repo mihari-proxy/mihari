@@ -21,7 +21,8 @@ const (
 
 // State is the onboarding-owned persistent state.
 type State struct {
-	Complete bool
+	TrafficEnabled bool
+	Complete       bool
 }
 
 type Options struct {
@@ -32,6 +33,7 @@ type Options struct {
 }
 
 type Status struct {
+	TrafficChoice   *bool
 	AllowLAN        bool
 	Complete        bool
 	MixedAddr       string
@@ -47,6 +49,7 @@ type Snapshot struct {
 }
 
 type Update struct {
+	TrafficEnabled *bool
 	AllowLAN       *bool
 	Complete       *bool
 	MixedAddr      *string
@@ -55,8 +58,9 @@ type Update struct {
 }
 
 type persistedState struct {
-	Schema   string `json:"schema"`
-	Complete bool   `json:"complete"`
+	TrafficEnabled bool   `json:"traffic_enabled,omitempty"`
+	Schema         string `json:"schema"`
+	Complete       bool   `json:"complete"`
 }
 
 type Service struct {
@@ -103,12 +107,24 @@ func (s *Service) State() State {
 
 // Update persists and publishes a completion-state update.
 func (s *Service) Update(complete *bool) (State, error) {
+	return s.UpdateSetup(complete, nil)
+}
+
+// UpdateSetup commits the traffic choice and completion marker in the same replacement.
+func (s *Service) UpdateSetup(complete, traffic *bool) (State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if complete == nil || *complete == s.state.Complete {
+	next := s.state
+	if complete != nil {
+		next.Complete = *complete
+	}
+	if traffic != nil {
+		next.TrafficEnabled = *traffic
+	}
+	if next == s.state {
 		return s.state, nil
 	}
-	next := State{Complete: *complete}
+
 	result, err := s.saveState(s.statePath, next)
 	if err != nil {
 		return State{}, err
@@ -152,14 +168,14 @@ func decodeState(raw []byte) (State, error) {
 	if persisted.Schema != stateSchema {
 		return State{}, dataError("unsupported onboarding state schema")
 	}
-	return State{Complete: persisted.Complete}, nil
+	return State{Complete: persisted.Complete, TrafficEnabled: persisted.TrafficEnabled}, nil
 }
 
 // Load reads existing onboarding state without creating or repairing it.
 func Load(path string) (State, error) { return loadState(path) }
 
 func saveState(path string, state State) (config.CommitResult, error) {
-	raw, err := json.Marshal(persistedState{Schema: stateSchema, Complete: state.Complete})
+	raw, err := json.Marshal(persistedState{Schema: stateSchema, Complete: state.Complete, TrafficEnabled: state.TrafficEnabled})
 	if err != nil {
 		return config.CommitResult{}, fmt.Errorf("encode onboarding state: %w", err)
 	}

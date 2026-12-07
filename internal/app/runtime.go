@@ -347,6 +347,7 @@ func BuildRuntimeWithOptions(paths platform.Paths, settings config.Settings, dae
 		managerResetStore = resetOwner
 	}
 	manager = runtimeapi.New(runtimeapi.Options{
+		TrafficPath:        paths.TrafficHistory,
 		BusinessReset:      managerResetStore,
 		ResetSetupRequired: resetPending,
 		ActivationPhase:    options.ActivationPhase,

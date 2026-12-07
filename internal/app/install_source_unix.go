@@ -33,6 +33,14 @@ func (c *readOnlyMigrationCap) Path() string                       { return c.pa
 func (c *readOnlyMigrationCap) Identity() (string, string, string) { return c.dev, c.ino, c.mount }
 func (c *readOnlyMigrationCap) Close() error                       { return c.source.Close() }
 func (c *readOnlyMigrationCap) List(ctx context.Context, rel string) ([]migrationEntry, error) {
+	return c.list(ctx, rel, false)
+}
+
+func (c *readOnlyMigrationCap) sourceTop(ctx context.Context) ([]migrationEntry, error) {
+	return c.list(ctx, ".", true)
+}
+
+func (c *readOnlyMigrationCap) list(ctx context.Context, rel string, sourceTop bool) ([]migrationEntry, error) {
 	names, err := c.source.ListNames(ctx, rel)
 	if err != nil {
 		return nil, err
@@ -43,7 +51,7 @@ func (c *readOnlyMigrationCap) List(ctx context.Context, rel string) ([]migratio
 		if rel != "" && rel != "." {
 			child = rel + "/" + name
 		}
-		entry, err := c.Stat(ctx, child)
+		entry, err := c.stat(ctx, child, sourceTop && trafficHistoryName(child))
 		if err != nil {
 			return nil, err
 		}
@@ -53,7 +61,16 @@ func (c *readOnlyMigrationCap) List(ctx context.Context, rel string) ([]migratio
 	return out, nil
 }
 func (c *readOnlyMigrationCap) Stat(ctx context.Context, rel string) (migrationEntry, error) {
-	entry, err := c.source.Stat(ctx, rel, migrationBinaryMax)
+	return c.stat(ctx, rel, false)
+}
+func (c *readOnlyMigrationCap) stat(ctx context.Context, rel string, metadataOnly bool) (migrationEntry, error) {
+	var entry platform.SourceEntry
+	var err error
+	if metadataOnly {
+		entry, err = c.source.Inspect(ctx, rel)
+	} else {
+		entry, err = c.source.Stat(ctx, rel, migrationBinaryMax)
+	}
 	if err != nil {
 		if errors.Is(err, os.ErrInvalid) && entry.Kind == "file" && entry.Size > migrationBinaryMax {
 			return migrationEntry{}, errMigrationOversize

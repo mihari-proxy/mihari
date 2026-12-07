@@ -8,12 +8,12 @@
   │    Overview     │ › ▾ Proxies ─────────────────────────────────  │
   │  ● Proxies      │     Extra latency display                 [x]  │
   │    Conns        │     Automatic latency test                [x]  │
-  │    Rules        │     Test concurrency                    < 5 >  │
-  │    Logs         │   ▾ Conns ───────────────────────────────────  │
-  │    Subs         │     No settings available yet                  │
-  │    Web GUI      │   ▾ Rules ───────────────────────────────────  │
-  │    System       │     No settings available yet                  │
-  │    Performance  │   ▾ Logs ────────────────────────────────────  │
+  │    Stats        │     Test concurrency                    < 5 >  │
+  │    Rules        │   ▾ Conns ───────────────────────────────────  │
+  │    Logs         │     No settings available yet                  │
+  │    Subs         │   ▾ Stats ───────────────────────────────────  │
+  │    Web GUI      │     Collect traffic history               [ ]  │
+  │    System       │     Sample interval (seconds)           < 5 >  │
   │                                                                  │
   │                                         [Cancel]  [Save] Ctrl+S  │
   │  Tab area  ↑/↓ move  Enter select                                │

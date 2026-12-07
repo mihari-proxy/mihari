@@ -28,6 +28,7 @@ import (
 	"github.com/mihari-proxy/mihari/internal/subscription"
 	"github.com/mihari-proxy/mihari/internal/supervisor"
 	"github.com/mihari-proxy/mihari/internal/sysproxy"
+	"github.com/mihari-proxy/mihari/internal/traffic"
 	"github.com/mihari-proxy/mihari/internal/tundetect"
 )
 
@@ -82,6 +83,9 @@ type GeoIPService interface {
 }
 
 type Options struct {
+	ResolveTrafficProcesses func(context.Context, []platform.TrafficProcessRequest) map[string]string
+	// TrafficPath is the daemon-owned SQLite history file.
+	TrafficPath        string
 	RecoveryOnly       bool
 	AuthResetAllowed   bool
 	BusinessReset      BusinessResetStore
@@ -161,6 +165,7 @@ type WebGateway interface {
 }
 
 type Manager struct {
+	trafficHistory         *traffic.Service
 	systemObservations     systemObservations
 	authPreviewSourceCache authPreviewSourceCache
 	previewSession         string
@@ -349,6 +354,9 @@ func New(options Options) *Manager {
 		snapshot.Core.Status, snapshot.Core.LastError = "degraded", "Core update recovery required"
 		manager.store.Store(snapshot)
 	}
+	if options.TrafficPath != "" && !manager.validationMode && !manager.recoveryOnly {
+		manager.trafficHistory = manager.newTrafficHistory(options.TrafficPath, options.ResolveTrafficProcesses)
+	}
 	return manager
 }
 
@@ -379,6 +387,12 @@ func (m *Manager) Run(ctx context.Context) error {
 			m.reportBackgroundContext(ctx, "web-gateway", m.webGateway.Serve(ctx))
 		}()
 		defer func() { <-webDone }()
+	}
+	if m.trafficHistory != nil {
+		historyCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() { defer close(done); m.trafficHistory.Run(historyCtx) }()
+		defer func() { cancel(); <-done }()
 	}
 	if m.runScheduler != nil {
 		schedulerCtx, cancelScheduler := context.WithCancel(ctx)

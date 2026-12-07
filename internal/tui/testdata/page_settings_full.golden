@@ -8,18 +8,18 @@
       │    Overview     │ › ▾ Proxies ─────────────────────────────────────────────────────  │
       │  ● Proxies      │     Extra latency display                                     [x]  │
       │    Conns        │     Automatic latency test                                    [x]  │
-      │    Rules        │     Test concurrency                                        < 5 >  │
-      │    Logs         │   ▾ Conns ───────────────────────────────────────────────────────  │
-      │    Subs         │     No settings available yet                                      │
-      │    Web GUI      │   ▾ Rules ───────────────────────────────────────────────────────  │
-      │    System       │     No settings available yet                                      │
-      │    Performance  │   ▾ Logs ────────────────────────────────────────────────────────  │
+      │    Stats        │     Test concurrency                                        < 5 >  │
+      │    Rules        │   ▾ Conns ───────────────────────────────────────────────────────  │
+      │    Logs         │     No settings available yet                                      │
+      │    Subs         │   ▾ Stats ───────────────────────────────────────────────────────  │
+      │    Web GUI      │     Collect traffic history                                   [ ]  │
+      │    System       │     Sample interval (seconds)                               < 5 >  │
+      │    Performance  │     Retention (days)                                           30  │
+      │                 │   ▾ Rules ───────────────────────────────────────────────────────  │
+      │                 │     No settings available yet                                      │
+      │                 │   ▾ Logs ────────────────────────────────────────────────────────  │
       │                 │     No settings available yet                                      │
       │                 │   ▾ Subs ────────────────────────────────────────────────────────  │
-      │                 │     No settings available yet                                      │
-      │                 │   ▾ Web GUI ─────────────────────────────────────────────────────  │
-      │                 │     No settings available yet                                      │
-      │                 │   ▾ System ──────────────────────────────────────────────────────  │
       │                 │     No settings available yet                                      │
       │                                                                                      │
       │                                                             [Cancel]  [Save] Ctrl+S  │

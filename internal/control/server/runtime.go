@@ -86,6 +86,7 @@ func (s *Server) runtimeRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/rule-providers/{name}/update", s.updateRuleProvider)
 	mux.HandleFunc("GET /v1/streams/{kind}", s.stream)
 	s.subscriptionRoutes(mux)
+	mux.HandleFunc("POST /v1/traffic/history/query", s.trafficHistory)
 	s.preferencesRoutes(mux)
 	s.geoIPRoutes(mux)
 	s.systemProxyRoutes(mux)

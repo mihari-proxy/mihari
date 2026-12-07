@@ -835,7 +835,7 @@ func TestRailLandingOnWebGUILoadsPage(t *testing.T) {
 	}
 }
 
-// Digit keys 1–8 jump straight to the matching rail page while in navigation
+// Digit keys 1–9 jump straight to the matching rail page while in navigation
 // mode, without first focusing the rail or stepping with arrows.
 func TestRail_DigitShortcutsJumpToPage(t *testing.T) {
 	model := NewModel()
@@ -845,20 +845,20 @@ func TestRail_DigitShortcutsJumpToPage(t *testing.T) {
 	if model.active != ui.PageConnections || model.railIndex != 2 {
 		t.Fatalf("digit 3: active=%s railIndex=%d", model.active, model.railIndex)
 	}
-	// 8 lands on System (index 7).
-	model = updateModelKey(t, model, tea.KeyPressMsg{Code: '8', Text: "8"})
-	if model.active != ui.PageSystem || model.railIndex != 7 {
-		t.Fatalf("digit 8: active=%s railIndex=%d", model.active, model.railIndex)
+	// 9 lands on System (index 8).
+	model = updateModelKey(t, model, tea.KeyPressMsg{Code: '9', Text: "9"})
+	if model.active != ui.PageSystem || model.railIndex != 8 {
+		t.Fatalf("digit 9: active=%s railIndex=%d", model.active, model.railIndex)
 	}
 }
 
-// 9 is out of range for the 8-page rail and must be ignored.
+// Zero is outside the rail's one-based range.
 func TestRail_DigitShortcutOutOfRangeIsIgnored(t *testing.T) {
 	model := NewModel()
 	model.inputMode = ui.InputNavigation
-	model = updateModelKey(t, model, tea.KeyPressMsg{Code: '9', Text: "9"})
+	model = updateModelKey(t, model, tea.KeyPressMsg{Code: '0', Text: "0"})
 	if model.active != ui.PageOverview || model.railIndex != 0 {
-		t.Fatalf("digit 9 moved rail: active=%s railIndex=%d", model.active, model.railIndex)
+		t.Fatalf("digit 0 moved rail: active=%s railIndex=%d", model.active, model.railIndex)
 	}
 }
 
@@ -926,7 +926,7 @@ func TestRail_DigitShortcutWorksFromContentFocus(t *testing.T) {
 		t.Fatalf("enter focus=%v active=%s", model.focus.Area, model.active)
 	}
 	model = updateModelKey(t, model, tea.KeyPressMsg{Code: '4', Text: "4"})
-	if model.active != ui.PageRules || model.railIndex != 3 {
+	if model.active != ui.PageTraffic || model.railIndex != 3 {
 		t.Fatalf("digit 4 from content: active=%s railIndex=%d", model.active, model.railIndex)
 	}
 	if model.focus.Area != ui.FocusContent {
@@ -981,7 +981,7 @@ func TestRail_SystemEnterDoesNotRecheckOrInterruptVersions(t *testing.T) {
 	model.pages[ui.PageSystem] = page
 	model.inputMode = ui.InputNavigation
 
-	updated, landed := model.Update(tea.KeyPressMsg{Code: '8', Text: "8"})
+	updated, landed := model.Update(tea.KeyPressMsg{Code: '9', Text: "9"})
 	model = updated.(Model)
 	if model.active != ui.PageSystem || model.focus.Area != ui.FocusRail {
 		t.Fatalf("land active=%s focus=%v", model.active, model.focus.Area)
@@ -1125,7 +1125,7 @@ func TestRail_DigitShortcutLoadsWebGUIOnLand(t *testing.T) {
 	model := NewModel()
 	model.pages[ui.PageWebGUI] = page
 	model.inputMode = ui.InputNavigation
-	model = updateModelKey(t, model, tea.KeyPressMsg{Code: '7', Text: "7"})
+	model = updateModelKey(t, model, tea.KeyPressMsg{Code: '8', Text: "8"})
 	if model.active != ui.PageWebGUI {
 		t.Fatalf("active=%s", model.active)
 	}

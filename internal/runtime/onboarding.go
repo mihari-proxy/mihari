@@ -55,6 +55,9 @@ func (m *Manager) UpdateOnboarding(ctx context.Context, operation Operation, upd
 		value, err := retrySetupPreparation(ctx, operation, func() (any, error) { return m.updateOnboardingAttempt(ctx, operation, update) })
 		if err == nil {
 			m.completeResetSetup(ctx, update.Complete)
+			if update.TrafficEnabled != nil {
+				m.notifyTrafficSettings()
+			}
 			if snapshot, ok := value.(onboarding.Snapshot); ok {
 				snapshot.Status = m.composeOnboardingStatus(m.onboarding.State())
 				snapshot.Revision = m.store.Load().Revision
@@ -78,6 +81,9 @@ func (m *Manager) updateOnboardingAttempt(ctx context.Context, operation Operati
 	}
 	if err := m.checkIfRevision(operation.IfRevision); err != nil {
 		return nil, err
+	}
+	if update.TrafficEnabled != nil && (m.preferences == nil || update.Complete == nil || !*update.Complete || operation.ExecutionMode != protocol.ExecutionModeSetup || update.MixedAddr != nil || update.WebAddr != nil || update.ControllerAddr != nil || update.AllowLAN != nil) {
+		return nil, protocol.APIError{Code: protocol.CodeInvalidArgument, Message: "traffic choice requires final setup completion"}
 	}
 	candidate, err := m.prepareSettings(applyEndpointUpdate(update))
 	if err != nil {
@@ -112,6 +118,14 @@ func (m *Manager) updateOnboardingAttempt(ctx context.Context, operation Operati
 	if candidate.generation != m.currentConfigGeneration() || m.trustedCore != nil && !sameActiveSubscription(catalog, m.subscriptions.Snapshot()) {
 		return nil, preparationChanged(operation, "Setup endpoints", "configuration inputs changed during onboarding preparation")
 	}
+	if update.TrafficEnabled != nil {
+		// F4 can acquire the mutation gate while the setup review is open.
+		// A stale wizard cannot replace a preference committed by another client.
+		already := m.onboarding.State()
+		if (m.preferences.Snapshot().TrafficConfigured || already.Complete) && *update.TrafficEnabled != m.TUIPreferences().Traffic.Enabled {
+			return nil, protocol.APIError{Code: protocol.CodeRevisionConflict, Message: "Traffic settings changed; reopen Setup to review"}
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -119,7 +133,7 @@ func (m *Manager) updateOnboardingAttempt(ctx context.Context, operation Operati
 		return nil, err
 	}
 
-	updatedState, err := m.onboarding.Update(update.Complete)
+	updatedState, err := m.onboarding.UpdateSetup(update.Complete, update.TrafficEnabled)
 	if err != nil {
 		if candidate.changed {
 			rollbackCandidate := settingsCandidate{
@@ -177,7 +191,12 @@ func applyEndpointUpdate(update onboarding.Update) func(*config.Settings) error 
 
 func (m *Manager) composeOnboardingStatus(onboardingState onboarding.State) onboarding.Status {
 	settings := m.settingsSnapshot()
-	return onboarding.Status{
+	var trafficChoice *bool
+	if m.preferences != nil && !onboardingState.Complete && !m.preferences.Snapshot().TrafficConfigured {
+		enabled := true
+		trafficChoice = &enabled
+	}
+	return onboarding.Status{TrafficChoice: trafficChoice,
 		AllowLAN:        settings.AllowLAN,
 		Complete:        onboardingState.Complete && !m.dataResetPending.Load(),
 		MixedAddr:       settings.MixedAddr,

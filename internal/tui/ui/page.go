@@ -11,6 +11,7 @@ const (
 	PageOverview      PageID = "overview"
 	PageProxies       PageID = "proxies"
 	PageConnections   PageID = "connections"
+	PageTraffic       PageID = "traffic-history"
 	PageRules         PageID = "rules"
 	PageLogs          PageID = "logs"
 	PageSubscriptions PageID = "subscriptions"
@@ -23,6 +24,7 @@ var railPages = []PageID{
 	PageOverview,
 	PageProxies,
 	PageConnections,
+	PageTraffic,
 	PageRules,
 	PageLogs,
 	PageSubscriptions,
