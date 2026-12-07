@@ -50,7 +50,10 @@ func (s *trafficSampler) sample(ctx context.Context) (traffic.Scope, mihomo.Conn
 	if err != nil {
 		return scope, mihomo.Connections{}, err
 	}
-	if scope.Subscription != "" && (s.subscription != scope.Subscription || s.catalogRevision != before.Config.ObservedRevision || time.Since(s.refreshed) >= time.Minute) {
+	if scope.Subscription == "" {
+		s.nodes = nil
+		s.subscription = ""
+	} else if s.subscription != scope.Subscription || s.catalogRevision != before.Config.ObservedRevision || time.Since(s.refreshed) >= time.Minute {
 		s.nodes = nil
 		if proxies, err := m.Proxies(ctx); err == nil {
 			s.nodes = make(map[string]bool, len(proxies.Proxies))

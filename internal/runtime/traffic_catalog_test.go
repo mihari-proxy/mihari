@@ -1,0 +1,47 @@
+package runtime
+
+import (
+	"context"
+	"testing"
+
+	"github.com/mihari-proxy/mihari/internal/mihomo"
+	"github.com/mihari-proxy/mihari/internal/state"
+)
+
+type trafficCatalogFixture struct {
+	*fakeController
+	node string
+}
+
+func (c trafficCatalogFixture) StatisticsSnapshot(context.Context) (mihomo.Connections, error) {
+	return mihomo.Connections{}, nil
+}
+func (c trafficCatalogFixture) Proxies(context.Context) (mihomo.Proxies, error) {
+	return mihomo.Proxies{Proxies: map[string]mihomo.Proxy{c.node: {}}}, nil
+}
+
+func TestTrafficCatalog_EmptySubscriptionInvalidatesPriorNodes(t *testing.T) {
+	snapshot := state.Snapshot{Core: state.CoreState{PID: 1, Status: "running"}, ActiveSubscription: "work"}
+	store := state.NewStore(snapshot)
+	controller := &trafficCatalogFixture{fakeController: &fakeController{}, node: "old"}
+	manager := New(Options{Store: store, Controller: controller})
+	sampler := trafficSampler{m: manager}
+	read := func(want string) {
+		t.Helper()
+		scoped, _, err := sampler.sample(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want == "" && len(scoped.Nodes) != 0 || want != "" && !scoped.Nodes[want] {
+			t.Fatalf("subscription %q: nodes=%v, want %q", scoped.Subscription, scoped.Nodes, want)
+		}
+	}
+	read("old")
+	snapshot.ActiveSubscription = ""
+	store.Store(snapshot)
+	read("")
+	controller.node = "new"
+	snapshot.ActiveSubscription = "work"
+	store.Store(snapshot)
+	read("new")
+}
