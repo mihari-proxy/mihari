@@ -49,6 +49,7 @@ type Model struct {
 	contextFor                                                    func() (context.Context, context.CancelFunc)
 	cancel                                                        context.CancelFunc
 	generation                                                    uint64
+	sizeDirty                                                     bool
 	req                                                           protocol.TrafficQuery
 	report                                                        protocol.TrafficReport
 	err, formError                                                string
@@ -91,8 +92,41 @@ func New(c Client, factory func() (context.Context, context.CancelFunc)) *Model 
 		navigation: navigation{group: "program", sort: "total", filters: map[string]string{}, labels: map[string]string{}},
 	}
 }
-func (m *Model) ID() ui.PageID            { return ui.PageTraffic }
-func (m *Model) SetSize(w, h int)         { m.width, m.height = w, h }
+func (m *Model) ID() ui.PageID  { return ui.PageTraffic }
+func (m *Model) pageLimit() int { return max(1, min(100, m.height-14)) }
+
+func (m *Model) SetSize(w, h int) {
+	// The shell supplies the outer pane size and pads the content on each side.
+	w = max(1, w-2)
+	if m.width == w && m.height == h {
+		return
+	}
+	m.width, m.height = w, h
+	m.sizeDirty = true
+	limit := m.pageLimit()
+	// Keep the selected absolute rank on screen until the new page arrives.
+	old := m.offset
+	align := func(n *navigation) { rank := n.offset + n.row; n.offset = (rank / limit) * limit; n.row = rank % limit }
+	align(&m.navigation)
+	for i := range m.stack {
+		align(&m.stack[i])
+	}
+	first := m.offset - old
+	if first >= 0 && first < len(m.report.Rows) {
+		m.report.Rows = m.report.Rows[first:min(len(m.report.Rows), first+limit)]
+	} else if len(m.report.Rows) > 0 {
+		m.report.Rows = nil
+		m.loaded = false
+	}
+}
+
+// RefreshSize requests a page and trend sized for the terminal after resize.
+func (m *Model) RefreshSize() tea.Cmd {
+	if !m.active || !m.sizeDirty {
+		return nil
+	}
+	return m.load(false)
+}
 func (m *Model) SetContentFocused(v bool) { m.focused = v }
 func (m *Model) FocusFirst()              { m.focus = focusRange }
 func (m *Model) Editing() bool            { return m.editing }
@@ -151,10 +185,11 @@ func (m *Model) load(clear bool) tea.Cmd {
 	from, to := bounds(m.preset, time.Now(), m.from, m.to)
 	q := protocol.TrafficQuery{
 		From: from, To: to, Group: m.group, Sort: m.sort, Ascending: m.ascending,
-		Filters: maps.Clone(m.filters), Offset: m.offset, Limit: max(1, min(100, m.height-14)),
+		Filters: maps.Clone(m.filters), Offset: m.offset, Limit: m.pageLimit(),
 		Points: max(1, min(200, m.width-14)), IncludeLAN: m.includeLAN, Outbound: m.outbound,
 	}
 	ctx, cancel := m.contextFor()
+	m.sizeDirty = false
 	m.req = q
 	m.loading = true
 	m.cancel = cancel

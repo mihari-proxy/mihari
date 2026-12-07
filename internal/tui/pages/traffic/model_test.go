@@ -3,7 +3,9 @@ package traffic
 import (
 	tea "charm.land/bubbletea/v2"
 	"context"
+	"errors"
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -94,5 +96,40 @@ func TestPreferencesNewOwnerRestoresLowerRevision(t *testing.T) {
 	m.SetPreferences(protocol.TUIPreferences{Revision: 1, Traffic: &protocol.TrafficPreferences{IncludeLAN: false}})
 	if strings.Contains(m.View(), "[x] Include LAN") {
 		t.Fatal("previous daemon selection survived restart")
+	}
+}
+
+func TestResizeKeepsSelectedAbsoluteRankAndBoundsStaleRows(t *testing.T) {
+	c := new(exampleClient)
+	m := New(c, func() (context.Context, context.CancelFunc) { return context.WithCancel(t.Context()) })
+	m.SetSize(100, 60)
+	_, _ = m.Update(m.SetActive(true)())
+	m.report.Count = 100
+	m.report.Rows = nil
+	for i := 0; i < 46; i++ {
+		key := strconv.Itoa(i)
+		m.report.Rows = append(m.report.Rows, protocol.TrafficRow{Key: key, Label: "Program " + key})
+	}
+	m.row = 35
+	m.focus = focusRows
+	m.remember()
+	m.SetSize(58, 20)
+	if got := strings.Count(m.View(), "\n") + 1; got > 20 {
+		t.Fatalf("shrunk terminal gets %d lines before a query completes", got)
+	}
+	cmd := m.RefreshSize()
+	if cmd == nil {
+		t.Fatal("missing resized query")
+	}
+	if m.req.Offset != 30 || m.req.Limit != 6 || m.row != 5 || m.report.Rows[5].Key != "35" {
+		t.Fatalf("lost selected rank: %+v, %d", m.req, m.row)
+	}
+	_, _ = m.Update(response{generation: m.generation, err: errors.New("query failed")})
+	if v := m.View(); strings.Count(v, "\n")+1 > 20 || !strings.Contains(v, "Program 35") || !strings.Contains(v, "query failed") {
+		t.Fatal(v)
+	}
+	_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	if cmd == nil || m.req.Offset != 36 {
+		t.Fatalf("paging after resize: %+v", m.req)
 	}
 }

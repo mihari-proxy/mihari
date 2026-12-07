@@ -1,10 +1,12 @@
 package traffic
 
-import "time"
+import (
+	"github.com/mihari-proxy/mihari/internal/traffic/calendar"
+	"time"
+)
 
 func retentionCutoff(now time.Time, days int) int64 {
-	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	return midnight.AddDate(0, 0, 1-days).Unix()
+	return calendar.Start(now.Year(), now.Month(), now.Day()+1-days, now.Location()).Unix()
 }
 
 // Trim the same minute ranges from pending and durable history. Retain identity

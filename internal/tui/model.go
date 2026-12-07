@@ -760,6 +760,9 @@ func (model Model) update(message tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		model.width, model.height = typed.Width, typed.Height
 		model.resizePages()
+		if page, ok := model.pages[model.active].(*trafficpage.Model); ok && Classify(model.width, model.height) != ui.TooSmall {
+			return model, page.RefreshSize()
+		}
 		return model, nil
 	case ui.FocusRailMsg:
 		model.focus = ui.Focus{Area: ui.FocusRail, Page: model.active}

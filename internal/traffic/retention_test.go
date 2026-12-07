@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
 )
@@ -113,5 +114,19 @@ func TestRetention_MaximumDaysKeepsOldHistory(t *testing.T) {
 	r, err := h.report(t.Context(), protocol.TrafficQuery{From: old, To: old, Group: "program", Sort: "total", Outbound: "all"})
 	if err != nil || r.Core.Upload != 7 {
 		t.Fatalf("maximum retention expired old history: %+v %v", r.Core, err)
+	}
+}
+
+func TestRetention_LocalDateAtMidnightTransition(t *testing.T) {
+	z, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 9, 6, 12, 0, 0, 0, z)
+	for days, want := range map[int]string{1: "2026-09-06 01:00", 30: "2026-08-08 00:00"} {
+		got := time.Unix(retentionCutoff(now, days), 0).In(z).Format("2006-01-02 15:04")
+		if got != want {
+			t.Errorf("%d days: got %v; want %s", days, got, want)
+		}
 	}
 }
