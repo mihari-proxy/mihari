@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/hex"
+	"errors"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -11,6 +13,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const namespaceRefreshInterval = 30 * time.Second
@@ -20,9 +24,11 @@ type trafficNamespace struct {
 	pids []string
 }
 type namespaceSnapshot struct {
-	byAddress  map[netip.Addr][]*trafficNamespace
-	boot       int64
-	generation uint64
+	byAddress   map[netip.Addr][]*trafficNamespace
+	boot        int64
+	generation  uint64
+	births      uint64
+	startMargin time.Duration
 }
 type namespaceDiscovery struct {
 	snapshot *namespaceSnapshot
@@ -69,6 +75,10 @@ func (p *TrafficProcessResolver) Refresh(ctx context.Context) uint64 {
 	root := p.procRoot()
 	if p.build == nil {
 		p.next = time.Now().Add(namespaceRefreshInterval)
+		births, ok := procTaskBirths(root)
+		if !ok {
+			return generation
+		}
 		entries, err := p.entries(root)
 		if err != nil {
 			return generation
@@ -81,7 +91,7 @@ func (p *TrafficProcessResolver) Refresh(ctx context.Context) uint64 {
 		if boot <= 0 {
 			return generation
 		}
-		p.build = &namespaceDiscovery{snapshot: &namespaceSnapshot{byAddress: map[netip.Addr][]*trafficNamespace{}, boot: boot, generation: generation + 1}, host: host, entries: entries, spaces: map[string]*trafficNamespace{}}
+		p.build = &namespaceDiscovery{snapshot: &namespaceSnapshot{byAddress: map[netip.Addr][]*trafficNamespace{}, boot: boot, generation: generation + 1, births: births, startMargin: procStartMargin(boot)}, host: host, entries: entries, spaces: map[string]*trafficNamespace{}}
 		p.next = time.Time{}
 	}
 	b := p.build
@@ -101,7 +111,11 @@ func (p *TrafficProcessResolver) Refresh(ctx context.Context) uint64 {
 		}
 		space := b.spaces[ns]
 		if space == nil {
-			ips := namespaceAddresses(dir)
+			ips := namespaceAddresses(ctx, dir)
+			if ctx.Err() != nil {
+				p.build = nil
+				return generation
+			}
 			if len(ips) == 0 {
 				continue
 			}
@@ -113,6 +127,10 @@ func (p *TrafficProcessResolver) Refresh(ctx context.Context) uint64 {
 		}
 		space.pids = append(space.pids, e.Name())
 	}
+	if ctx.Err() != nil {
+		p.build = nil
+		return generation
+	}
 	if len(b.entries) > 0 {
 		return generation
 	}
@@ -122,7 +140,41 @@ func (p *TrafficProcessResolver) Refresh(ctx context.Context) uint64 {
 	return b.snapshot.generation
 }
 
-func namespaceAddresses(dir string) map[netip.Addr]bool {
+// btime truncates the boot epoch to seconds. Reading boottime before wall
+// time gives an upper bound on the missing fraction; stat starttime adds
+// at most one USER_HZ tick. Keep the reported instance key stable.
+func procStartMargin(boot int64) time.Duration {
+	const tick = 10 * time.Millisecond
+	var elapsed unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &elapsed); err == nil {
+		upper := time.Now().Add(-time.Duration(elapsed.Nano())).Sub(time.Unix(boot, 0))
+		if upper >= 0 && upper < time.Second {
+			return upper + tick
+		}
+	}
+	return time.Second + tick
+}
+
+// Linux counts all task births monotonically. A changed counter invalidates
+// completeness of the cached roster, even if an exit kept the PID count equal.
+// A miss waits for the next independently scheduled discovery pass.
+func procTaskBirths(root string) (uint64, bool) {
+	f, err := os.Open(filepath.Join(root, "stat"))
+	if err != nil {
+		return 0, false
+	}
+	defer f.Close()
+	scan := bufio.NewScanner(f)
+	for scan.Scan() {
+		if v, ok := strings.CutPrefix(scan.Text(), "processes "); ok {
+			n, err := strconv.ParseUint(v, 10, 64)
+			return n, err == nil
+		}
+	}
+	return 0, false
+}
+
+func namespaceAddresses(ctx context.Context, dir string) map[netip.Addr]bool {
 	ips := map[netip.Addr]bool{}
 	// fib_trie leaf addresses followed by /32 host LOCAL are assigned IPv4
 	// addresses. Route prefixes and broadcast leaves cannot establish ownership.
@@ -131,6 +183,9 @@ func namespaceAddresses(dir string) map[netip.Addr]bool {
 		scan := bufio.NewScanner(f)
 		var leaf netip.Addr
 		for scan.Scan() {
+			if ctx.Err() != nil {
+				return nil
+			}
 			line := strings.TrimSpace(scan.Text())
 			if line == "/32 host LOCAL" && leaf.IsValid() && !leaf.IsLoopback() {
 				ips[leaf] = true
@@ -141,10 +196,16 @@ func namespaceAddresses(dir string) map[netip.Addr]bool {
 			}
 		}
 	}
+	if ctx.Err() != nil {
+		return nil
+	}
 	if f, err := os.Open(filepath.Join(dir, "net/if_inet6")); err == nil {
 		defer f.Close()
 		scan := bufio.NewScanner(f)
 		for scan.Scan() {
+			if ctx.Err() != nil {
+				return nil
+			}
 			fields := strings.Fields(scan.Text())
 			if len(fields) == 0 {
 				continue
@@ -162,6 +223,9 @@ func namespaceAddresses(dir string) map[netip.Addr]bool {
 func (p *TrafficProcessResolver) lookupContainers(ctx context.Context, requests []TrafficProcessRequest, out map[string]TrafficProcessMatch) {
 	idx := p.published.Load()
 	if idx == nil || len(idx.byAddress) == 0 {
+		return
+	}
+	if births, ok := procTaskBirths(p.procRoot()); !ok || births != idx.births {
 		return
 	}
 	groups := map[*trafficNamespace][]TrafficProcessRequest{}
@@ -190,16 +254,21 @@ func (p *TrafficProcessResolver) lookupContainers(ctx context.Context, requests 
 			spaces = idx.byAddress[original.local.Addr()]
 		}
 		if len(spaces) == 1 {
+			r.Start = r.Start.Add(-idx.startMargin)
 			groups[spaces[0]] = append(groups[spaces[0]], r)
 		}
 	}
+	confirmed := map[string]TrafficProcessMatch{}
 	for ns, group := range groups {
 		matches := lookupTrafficGroup(ctx, group, func(ctx context.Context, wanted map[flowTuple]bool) ownerTables {
 			return p.namespaceOwners(ctx, ns, idx.boot, wanted)
 		})
 		for key, m := range matches {
-			out[key] = m
+			confirmed[key] = m
 		}
+	}
+	if births, ok := procTaskBirths(p.procRoot()); ok && births == idx.births && ctx.Err() == nil {
+		maps.Copy(out, confirmed)
 	}
 }
 
@@ -208,25 +277,31 @@ func (p *TrafficProcessResolver) lookupContainers(ctx context.Context, requests 
 func (p *TrafficProcessResolver) namespaceOwners(ctx context.Context, ns *trafficNamespace, boot int64, wanted map[flowTuple]bool) ownerTables {
 	root := p.procRoot()
 	inodes := map[string]flowTuple{}
-	files := procFlowTables(wanted)
-	for _, pid := range ns.pids {
-		if ctx.Err() != nil {
-			return nil
-		}
-		dir := filepath.Join(root, pid)
-		if id, _ := os.Readlink(filepath.Join(dir, "ns/net")); id != ns.id {
-			continue
-		}
-		for name, network := range files {
-			if readFlowInodes(ctx, filepath.Join(dir, "net", name), network, wanted, inodes) {
-				delete(files, name)
+	for name, network := range procFlowTables(wanted) {
+		var lastErr error
+		complete := false
+		for _, pid := range ns.pids {
+			if ctx.Err() != nil {
+				return nil
+			}
+			dir := filepath.Join(root, pid)
+			if id, _ := os.Readlink(filepath.Join(dir, "ns/net")); id != ns.id {
+				continue
+			}
+			err := readFlowInodes(ctx, filepath.Join(dir, "net", name), network, wanted, inodes)
+			if id, _ := os.Readlink(filepath.Join(dir, "ns/net")); id != ns.id {
+				return nil
+			}
+			if err == nil {
+				complete = true
+				break
+			}
+			if lastErr == nil || !errors.Is(err, os.ErrNotExist) {
+				lastErr = err
 			}
 		}
-		if id, _ := os.Readlink(filepath.Join(dir, "ns/net")); id != ns.id {
+		if !complete && !(strings.HasSuffix(name, "6") && errors.Is(lastErr, os.ErrNotExist)) {
 			return nil
-		}
-		if len(files) == 0 {
-			break
 		}
 	}
 	if len(inodes) == 0 {
@@ -255,7 +330,13 @@ func (p *TrafficProcessResolver) namespaceOwners(ctx context.Context, ns *traffi
 				return nil
 			}
 			path := filepath.Join(dir, "fd", fd.Name())
-			inode, _ := os.Readlink(path)
+			inode, err := os.Readlink(path)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				return nil
+			}
 			tuple, ok := inodes[inode]
 			if !ok {
 				continue

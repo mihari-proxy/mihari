@@ -5,6 +5,8 @@ package platform
 import (
 	"bufio"
 	"context"
+	"errors"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -23,7 +25,9 @@ func trafficSocketOwners(ctx context.Context, wanted map[flowTuple]bool) ownerTa
 func procTrafficSocketOwners(ctx context.Context, root string, wanted map[flowTuple]bool) ownerTables {
 	inodes := make(map[string]flowTuple)
 	for name, network := range procFlowTables(wanted) {
-		readFlowInodes(ctx, filepath.Join(root, "net", name), network, wanted, inodes)
+		if err := readFlowInodes(ctx, filepath.Join(root, "net", name), network, wanted, inodes); err != nil && !(strings.HasSuffix(name, "6") && errors.Is(err, os.ErrNotExist)) {
+			return nil
+		}
 	}
 	if len(inodes) == 0 {
 		return nil
@@ -90,7 +94,10 @@ func procBootTime(root string) int64 {
 	var boot int64
 	for line := range strings.SplitSeq(string(raw), "\n") {
 		if value, ok := strings.CutPrefix(line, "btime "); ok {
-			boot, _ = strconv.ParseInt(value, 10, 64)
+			boot, err = strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				return 0
+			}
 			break
 		}
 	}
@@ -113,16 +120,17 @@ func procFlowTables(wanted map[flowTuple]bool) map[string]string {
 	return files
 }
 
-func readFlowInodes(ctx context.Context, path, network string, wanted map[flowTuple]bool, out map[string]flowTuple) bool {
+func readFlowInodes(ctx context.Context, path, network string, wanted map[flowTuple]bool, out map[string]flowTuple) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		return err
 	}
 	defer f.Close()
+	complete := map[string]flowTuple{}
 	scan := bufio.NewScanner(f)
 	for scan.Scan() {
 		if ctx.Err() != nil {
-			return false
+			return ctx.Err()
 		}
 		cols := strings.Fields(scan.Text())
 		if len(cols) < 10 || cols[9] == "0" || (network == "tcp" && cols[3] != "01") {
@@ -130,10 +138,14 @@ func readFlowInodes(ctx context.Context, path, network string, wanted map[flowTu
 		}
 		tuple := flowTuple{network, procFlowAddress(cols[1]), procFlowAddress(cols[2])}
 		if wanted[tuple] {
-			out["socket:["+cols[9]+"]"] = tuple
+			complete["socket:["+cols[9]+"]"] = tuple
 		}
 	}
-	return scan.Err() == nil
+	if err := scan.Err(); err != nil {
+		return err
+	}
+	maps.Copy(out, complete)
+	return nil
 }
 
 func procFlowAddress(field string) netip.AddrPort {

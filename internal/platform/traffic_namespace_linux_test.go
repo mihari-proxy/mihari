@@ -32,7 +32,7 @@ func TestNamespaceLookupAcrossBatches(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write("stat", "btime 100\n")
+	write("stat", "btime 100\nprocesses 100\n")
 	link("self/ns/net", "net:[1]")
 	link("42/ns/net", "net:[2]")
 	link("99/ns/net", "net:[1]")
@@ -77,6 +77,12 @@ func TestNamespaceLookupAcrossBatches(t *testing.T) {
 	}
 
 	first := reqs[0]
+	tooEarly := first
+	tooEarly.Start = time.Unix(101, 500_000_000)
+	if got := resolver.Lookup(t.Context(), []TrafficProcessRequest{tooEarly}); len(got) != 0 {
+		t.Fatal("uncertain process start accepted")
+	}
+
 	tun := first
 	tun.TUN = true
 	tun.SourceIP = "198.18.0.1"
@@ -101,8 +107,34 @@ func TestNamespaceLookupAcrossBatches(t *testing.T) {
 	if got := resolver.Lookup(t.Context(), []TrafficProcessRequest{tun}); len(got) != 0 || queries != 2 {
 		t.Fatal("incomplete tuple triggered conntrack")
 	}
+	// PID 43 inherited the matching socket after the roster was published.
+	if err := os.MkdirAll(filepath.Join(root, "43/ns"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "43/fd"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	link("43/ns/net", "net:[2]")
+	link("43/fd/3", "socket:[1000]")
+	write("stat", "btime 100\nprocesses 101\n")
+	if got := resolver.Lookup(t.Context(), reqs[:1]); len(got) != 0 || procLists != 1 {
+		t.Fatal("new holder bypassed roster validation or forced rediscovery")
+	}
+	// A fresh resolver sees both holders. The second PID is deliberately
+	// unreadable as an owner, so it must also prevent a positive match.
+	fresh := TrafficProcessResolver{root: root}
+	fresh.Refresh(t.Context())
+	if got := fresh.Lookup(t.Context(), reqs[:1]); len(got) != 0 {
+		t.Fatal("inherited descriptor produced a unique owner")
+	}
+	if err := os.Remove(filepath.Join(root, "43/fd/3")); err != nil {
+		t.Fatal(err)
+	}
+	if m := fresh.Lookup(t.Context(), reqs[:1])[first.Key]; m.Path != "/usr/bin/curl" {
+		t.Fatal("unique owner lost after scheduled refresh")
+	}
 	write("42/stat", "42 (new) S "+strings.Repeat("0 ", 18)+"500\n")
-	if got := resolver.Lookup(t.Context(), reqs[:1]); len(got) != 0 {
+	if got := fresh.Lookup(t.Context(), reqs[:1]); len(got) != 0 {
 		t.Fatal("reused pid accepted")
 	}
 }

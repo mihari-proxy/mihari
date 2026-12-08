@@ -56,7 +56,7 @@ func (r TrafficProcessRequest) tuples() []flowTuple {
 			out = append(out, flowTuple{nw, src, remote})
 		}
 	}
-	if nw == "udp" && !r.Container {
+	if nw == "udp" {
 		out = append(out, flowTuple{nw, src, netip.AddrPort{}})
 		// Unconnected UDP sockets may bind a wildcard on the observed interface's
 		// address family. Consider both wildcard and specific owners for ambiguity.
@@ -86,6 +86,7 @@ func matchTrafficProcess(r TrafficProcessRequest, owners ownerTables) (TrafficPr
 	var found flowOwner
 	ambiguous := false
 	sameFamilyMatch := false
+	connectedMatch := false
 	tuples := r.tuples()
 	if len(tuples) == 0 {
 		return TrafficProcessMatch{}, false
@@ -94,6 +95,9 @@ func matchTrafficProcess(r TrafficProcessRequest, owners ownerTables) (TrafficPr
 	sourceV4 := tuples[0].local.Addr().Is4()
 	for _, tuple := range tuples {
 		for _, candidate := range owners[tuple] {
+			if tuple.peer.IsValid() {
+				connectedMatch = true
+			}
 			if tuple.local.Addr().Is4() == sourceV4 {
 				sameFamilyMatch = true
 			}
@@ -104,6 +108,9 @@ func matchTrafficProcess(r TrafficProcessRequest, owners ownerTables) (TrafficPr
 		}
 	}
 	if !sameFamilyMatch || ambiguous || found.pid <= 0 || found.started.IsZero() || r.Start.IsZero() || found.started.After(r.Start) {
+		return TrafficProcessMatch{}, false
+	}
+	if r.Container && !connectedMatch {
 		return TrafficProcessMatch{}, false
 	}
 	if r.ProcessPath != "" {
