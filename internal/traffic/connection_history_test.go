@@ -3,8 +3,10 @@ package traffic
 import (
 	"database/sql"
 	"errors"
+	"github.com/mihari-proxy/mihari/internal/platform"
 	"net/netip"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -44,7 +46,7 @@ func TestConnectionHistory_ObservationOverlayAndRepair(t *testing.T) {
 	observe(at.Add(time.Minute), &pending)
 	last := at.Add(time.Minute + time.Second)
 	observe(last, &pending)
-	pending.Resolved[connectionKey(scope, c.ID)] = "pid7"
+	pending.Resolved[connectionKey(scope, c.ID)] = platform.TrafficProcessMatch{Instance: "pid7"}
 	q := protocol.TrafficQuery{From: at, To: last, Group: "connection", Sort: "total", Outbound: "proxy", Filters: map[string]string{"program": "name:firefox", "process": "pid7"}}
 	r, err := h.report(t.Context(), q, pending)
 	if err != nil || r.Count != 1 {
@@ -322,5 +324,101 @@ func TestConnectionHistory_CloseOnlyObservedAcrossContinuousSnapshots(t *testing
 			}
 
 		})
+	}
+}
+
+func TestBridgeProgramBackfillInPreviewAndSavedHistory(t *testing.T) {
+	if !platform.SupportsTrafficNamespaces {
+		t.Skip("Linux namespace lookup")
+	}
+	at := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	scope := Scope{PID: 12, Started: at.Add(-time.Hour), Networks: []netip.Prefix{netip.MustParsePrefix("172.22.0.0/16")}}
+	conn := mihomo.Connection{ID: "native", Start: at.Add(time.Second), Download: 42, Metadata: mihomo.ConnectionMetadata{Network: "tcp", SourceIP: "172.22.0.3", SourcePort: "50123", InboundIP: "172.22.0.2", InboundPort: "39387"}}
+	var a accounting
+	b := newBatch()
+	a.observe(at, scope, mihomo.Connections{}, &b)
+	a.observe(at.Add(2*time.Second), scope, mihomo.Connections{DownloadTotal: 42, Connections: []mihomo.Connection{conn}}, &b)
+	work := a.identities.take(1)
+	if len(work) != 1 || !work[0].Container {
+		t.Fatal("missing container lookup")
+	}
+	h, err := openHistory(filepath.Join(t.TempDir(), "history.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := h.db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := h.save(t.Context(), "pending", b, at); err != nil {
+		t.Fatal(err)
+	}
+	repair := newBatch()
+	path := "/usr/bin/worker"
+	a.identities.finish(work, map[string]platform.TrafficProcessMatch{work[0].Key: {Container: true, Path: path, Instance: "PID 21"}}, false, &repair)
+	conn.Download += 8
+	a.observe(at.Add(3*time.Second), scope, mihomo.Connections{DownloadTotal: 50, Connections: []mihomo.Connection{conn}}, &repair)
+	check := func(overlays ...batch) {
+		t.Helper()
+		q := protocol.TrafficQuery{From: at, To: at, Group: "program", Sort: "total", Outbound: "all", IncludeLAN: true}
+		got, err := h.report(t.Context(), q, overlays...)
+		if err != nil || len(got.Rows) != 1 || got.Rows[0].Label != path || got.Rows[0].Download != 50 {
+			t.Fatalf("program report %+v, err %v", got, err)
+		}
+		q.Group = "connection"
+		q.Filters = map[string]string{"program": "path:" + path, "process": "PID 21"}
+		got, err = h.report(t.Context(), q, overlays...)
+		if err != nil || len(got.Connections) != 1 || got.Connections[0].Connection.Metadata.ProcessPath != path || got.Connections[0].Download != 50 {
+			t.Fatalf("connection report %+v, err %v", got, err)
+		}
+		q.IncludeLAN = false
+		got, err = h.report(t.Context(), q, overlays...)
+		if err != nil || got.Count != 1 {
+			t.Fatalf("verified container missing from default report: %+v %v", got, err)
+		}
+	}
+	check(repair)
+	if err := h.save(t.Context(), "resolved", repair, at); err != nil {
+		t.Fatal(err)
+	}
+	check()
+}
+
+func TestContainerUsageAcrossLookupBatches(t *testing.T) {
+	if !platform.SupportsTrafficNamespaces {
+		t.Skip("Linux namespaces")
+	}
+	at := time.Unix(1800000000, 0).UTC()
+	scope := Scope{PID: 8, Networks: []netip.Prefix{netip.MustParsePrefix("172.22.0.0/16")}}
+	var a accounting
+	b := newBatch()
+	a.observe(at, scope, mihomo.Connections{}, &b)
+	var snapshot mihomo.Connections
+	for i := range 1000 {
+		snapshot.Connections = append(snapshot.Connections, mihomo.Connection{ID: strconv.Itoa(i), Start: at.Add(time.Second), Download: 9, Upload: 3, Metadata: mihomo.ConnectionMetadata{Network: "tcp", SourceIP: "172.22.0.3", SourcePort: strconv.Itoa(40000 + i), DestinationIP: "192.0.2.2", DestinationPort: "443"}})
+	}
+	snapshot.DownloadTotal = 9000
+	snapshot.UploadTotal = 3000
+	a.observe(at.Add(2*time.Second), scope, snapshot, &b)
+	for group := a.identities.take(128); len(group) > 0; group = a.identities.take(128) {
+		matches := map[string]platform.TrafficProcessMatch{}
+		for _, r := range group {
+			matches[r.Key] = platform.TrafficProcessMatch{Instance: "PID 42", Path: "/usr/bin/curl", Container: true}
+		}
+		a.identities.finish(group, matches, false, &b)
+	}
+	h, err := openHistory(filepath.Join(t.TempDir(), "traffic.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := h.db.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	report, err := h.report(t.Context(), protocol.TrafficQuery{From: at, To: at, Group: "program", Sort: "total", Outbound: "all"}, b)
+	if err != nil || len(report.Rows) != 1 || report.Rows[0].Label != "/usr/bin/curl" || report.Rows[0].Download != 9000 || report.Rows[0].Upload != 3000 {
+		t.Fatalf("verified program usage %+v, err %v", report, err)
 	}
 }

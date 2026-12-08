@@ -38,7 +38,7 @@ func TestProcTrafficProcessMatch_FromSyntheticTables(t *testing.T) {
 	wanted := map[flowTuple]bool{req.tuples()[0]: true}
 	lookup := func() string {
 		t.Helper()
-		return matchTrafficProcesses([]TrafficProcessRequest{req}, procTrafficSocketOwners(t.Context(), root, wanted))[req.Key]
+		return matchTrafficProcesses([]TrafficProcessRequest{req}, procTrafficSocketOwners(t.Context(), root, wanted))[req.Key].Instance
 	}
 	if got := lookup(); got != "PID 12 · 2026-01-01T00:00:01.5Z" {
 		t.Fatalf("owner = %q", got)
@@ -70,5 +70,63 @@ func TestProcTrafficUDPWildcardTables(t *testing.T) {
 		if !ok || !flow.local.Addr().IsUnspecified() || flow.local.Port() != 50123 {
 			t.Fatalf("wildcard %s: %v", tc.ip, inodes)
 		}
+	}
+}
+
+func TestContainerProgramRequiresUniqueConnectedSocketInVisibleNamespace(t *testing.T) {
+	root := t.TempDir()
+	write := func(name, data string) {
+		t.Helper()
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(name, target string) {
+		t.Helper()
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	row := func(inode string) string { return "0: 030016AC:C3CB 020016AC:99DB 01 0:0 0:0 0 0 0 " + inode + "\n" }
+	req := TrafficProcessRequest{Container: true, Network: "tcp", SourceIP: "172.22.0.3", SourcePort: "50123", InboundIP: "172.22.0.2", InboundPort: "39387", Start: time.Unix(103, 0)}
+	lookup := func() TrafficProcessMatch {
+		resolver := TrafficProcessResolver{root: root}
+		resolver.Refresh(t.Context())
+		return resolver.Lookup(t.Context(), []TrafficProcessRequest{req})[req.Key]
+	}
+	write("stat", "btime 100\n")
+	link("self/ns/net", "net:[1]")
+	link("10/ns/net", "net:[1]")
+	write("10/net/tcp", row("80"))
+	write("10/stat", "10 (host) S "+strings.Repeat("0 ", 18)+"100\n")
+	link("10/exe", "/bin/host")
+	link("10/fd/3", "socket:[80]")
+	if m := lookup(); m.Instance != "" {
+		t.Fatalf("host namespace matched: %+v", m)
+	}
+	link("20/ns/net", "net:[2]")
+	write("20/net/fib_trie", " |-- 172.22.0.3\n /32 host LOCAL\n")
+	write("20/net/tcp", row("81"))
+	// A different PID in the same namespace owns the socket.
+	link("21/ns/net", "net:[2]")
+	write("21/stat", "21 (worker) S "+strings.Repeat("0 ", 18)+"100\n")
+	link("21/exe", "/usr/bin/worker")
+	link("21/fd/4", "socket:[81]")
+	if m := lookup(); m.Path != "/usr/bin/worker" || m.Instance != "PID 21 · 1970-01-01T00:01:41Z" {
+		t.Fatalf("container match = %+v", m)
+	}
+	link("30/ns/net", "net:[3]")
+	write("30/net/fib_trie", " |-- 172.22.0.3\n /32 host LOCAL\n")
+	write("30/net/tcp", row("82"))
+	if m := lookup(); m.Instance != "" {
+		t.Fatalf("unresolved colliding socket matched: %+v", m)
 	}
 }

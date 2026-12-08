@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/mihari-proxy/mihari/internal/platform"
 	"io"
 	"net/http"
 	"strconv"
@@ -79,7 +80,7 @@ func BenchmarkTrafficSnapshot(b *testing.B) {
 				if f.ProgramKey != "" {
 					program += v.Download
 				}
-				if f.Instance != "" || result.Resolved[f.Pending] != "" {
+				if f.Instance != "" || result.Resolved[f.Pending].Instance != "" {
 					instance += v.Download
 				}
 			}
@@ -96,11 +97,11 @@ func BenchmarkTrafficSnapshot(b *testing.B) {
 // Half of the observed sockets have enough synthetic evidence for a unique PID.
 func resolveBenchmarkSamples(a *accounting, b *batch) {
 	for group := a.identities.take(128); len(group) > 0; group = a.identities.take(128) {
-		found := make(map[string]string)
+		found := make(map[string]platform.TrafficProcessMatch)
 		for _, r := range group {
 			port, _ := strconv.Atoi(r.SourcePort) // All ports in this fixture are decimal numbers.
 			if port%2 == 0 {
-				found[r.Key] = "PID synthetic"
+				found[r.Key] = platform.TrafficProcessMatch{Instance: "PID synthetic"}
 			}
 		}
 		a.identities.finish(group, found, false, b)

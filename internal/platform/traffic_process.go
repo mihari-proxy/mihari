@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"fmt"
+
 	"net/netip"
 	"path/filepath"
 	"strconv"
@@ -13,7 +14,14 @@ import (
 // TrafficProcessRequest describes the application socket observed in a core snapshot.
 type TrafficProcessRequest struct {
 	Key, Network, SourceIP, SourcePort, DestIP, DestPort, InboundIP, InboundPort, ProcessPath, Process string
+	Container, TUN                                                                                     bool
 	Start                                                                                              time.Time
+}
+
+// TrafficProcessMatch identifies a verified process and an executable recovered for a missing program.
+type TrafficProcessMatch struct {
+	Instance, Path string
+	Container      bool
 }
 
 type flowTuple struct {
@@ -48,7 +56,7 @@ func (r TrafficProcessRequest) tuples() []flowTuple {
 			out = append(out, flowTuple{nw, src, remote})
 		}
 	}
-	if nw == "udp" {
+	if nw == "udp" && !r.Container {
 		out = append(out, flowTuple{nw, src, netip.AddrPort{}})
 		// Unconnected UDP sockets may bind a wildcard on the observed interface's
 		// address family. Consider both wildcard and specific owners for ambiguity.
@@ -64,47 +72,78 @@ func (r TrafficProcessRequest) tuples() []flowTuple {
 	return out
 }
 
-func matchTrafficProcesses(requests []TrafficProcessRequest, owners ownerTables) map[string]string {
-	result := make(map[string]string)
+func matchTrafficProcesses(requests []TrafficProcessRequest, owners ownerTables) map[string]TrafficProcessMatch {
+	result := make(map[string]TrafficProcessMatch)
 	for _, r := range requests {
-		var found flowOwner
-		ambiguous := false
-		sameFamilyMatch := false
-		tuples := r.tuples()
-		if len(tuples) == 0 {
-			continue
+		if m, ok := matchTrafficProcess(r, owners); ok {
+			result[r.Key] = m
 		}
-		// The first tuple always carries the concrete observed source.
-		sourceV4 := tuples[0].local.Addr().Is4()
-		for _, tuple := range tuples {
-			for _, candidate := range owners[tuple] {
-				if tuple.local.Addr().Is4() == sourceV4 {
-					sameFamilyMatch = true
-				}
-				if candidate.pid <= 0 || (found.pid != 0 && found != candidate) {
-					ambiguous = true
-				}
-				found = candidate
-			}
-		}
-		if !sameFamilyMatch || ambiguous || found.pid <= 0 || found.started.IsZero() || r.Start.IsZero() || found.started.After(r.Start) {
-			continue
-		}
-		if r.ProcessPath != "" {
-			if !trafficExecutableEqual(filepath.Clean(r.ProcessPath), filepath.Clean(found.path)) {
-				continue
-			}
-		} else if r.Process == "" || !trafficExecutableEqual(r.Process, filepath.Base(found.path)) {
-			continue
-		}
-		result[r.Key] = fmt.Sprintf("PID %d · %s", found.pid, found.started.UTC().Format(time.RFC3339Nano))
 	}
 	return result
 }
 
-// LookupTrafficProcesses batches local socket and executable evidence. Missing keys
+func matchTrafficProcess(r TrafficProcessRequest, owners ownerTables) (TrafficProcessMatch, bool) {
+	var found flowOwner
+	ambiguous := false
+	sameFamilyMatch := false
+	tuples := r.tuples()
+	if len(tuples) == 0 {
+		return TrafficProcessMatch{}, false
+	}
+	// The first tuple always carries the concrete observed source.
+	sourceV4 := tuples[0].local.Addr().Is4()
+	for _, tuple := range tuples {
+		for _, candidate := range owners[tuple] {
+			if tuple.local.Addr().Is4() == sourceV4 {
+				sameFamilyMatch = true
+			}
+			if candidate.pid <= 0 || (found.pid != 0 && found != candidate) {
+				ambiguous = true
+			}
+			found = candidate
+		}
+	}
+	if !sameFamilyMatch || ambiguous || found.pid <= 0 || found.started.IsZero() || r.Start.IsZero() || found.started.After(r.Start) {
+		return TrafficProcessMatch{}, false
+	}
+	if r.ProcessPath != "" {
+		if !trafficExecutableEqual(filepath.Clean(r.ProcessPath), filepath.Clean(found.path)) {
+			return TrafficProcessMatch{}, false
+		}
+	} else if r.Process != "" {
+		if !trafficExecutableEqual(r.Process, filepath.Base(found.path)) {
+			return TrafficProcessMatch{}, false
+		}
+	} else if !r.Container || !filepath.IsAbs(found.path) {
+		return TrafficProcessMatch{}, false
+	}
+	match := TrafficProcessMatch{Container: r.Container}
+	if r.Container && r.ProcessPath == "" && r.Process == "" {
+		match.Path = found.path
+	}
+	match.Instance = fmt.Sprintf("PID %d · %s", found.pid, found.started.UTC().Format(time.RFC3339Nano))
+	return match, true
+}
+
+// Lookup batches local socket and executable evidence. Missing keys
 // identify connections whose process instance could not be verified.
-func LookupTrafficProcesses(ctx context.Context, requests []TrafficProcessRequest) map[string]string {
+func (p *TrafficProcessResolver) Lookup(ctx context.Context, requests []TrafficProcessRequest) map[string]TrafficProcessMatch {
+	var local, containers []TrafficProcessRequest
+	for _, r := range requests {
+		if r.Container {
+			containers = append(containers, r)
+		} else if r.ProcessPath != "" || r.Process != "" {
+			local = append(local, r)
+		}
+	}
+	out := lookupTrafficGroup(ctx, local, trafficSocketOwners)
+	if len(containers) > 0 {
+		p.lookupContainers(ctx, containers, out)
+	}
+	return out
+}
+
+func lookupTrafficGroup(ctx context.Context, requests []TrafficProcessRequest, inspect func(context.Context, map[flowTuple]bool) ownerTables) map[string]TrafficProcessMatch {
 	wanted := make(map[flowTuple]bool)
 	for _, r := range requests {
 		for _, tuple := range r.tuples() {
@@ -112,11 +151,11 @@ func LookupTrafficProcesses(ctx context.Context, requests []TrafficProcessReques
 		}
 	}
 	if ctx.Err() != nil || len(wanted) == 0 {
-		return nil
+		return map[string]TrafficProcessMatch{}
 	}
-	owners := trafficSocketOwners(ctx, wanted)
+	owners := inspect(ctx, wanted)
 	if ctx.Err() != nil {
-		return nil
+		return map[string]TrafficProcessMatch{}
 	}
 	return matchTrafficProcesses(requests, owners)
 }

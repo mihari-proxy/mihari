@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"github.com/mihari-proxy/mihari/internal/platform"
 	"path/filepath"
 	"testing"
 	"time"
@@ -46,7 +47,7 @@ func TestConnectionPreview_EncodesOnlyMatchingSnapshots(t *testing.T) {
 			// The out-of-range year would fail JSON encoding if the preview touched this snapshot.
 			b.Connections[sampledKey{outside, "excluded"}] = sampledConnection{last: at, connection: mihomo.Connection{ID: "excluded", Start: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)}}
 			resolution := newBatch()
-			resolution.Resolved["key"] = "pid7"
+			resolution.Resolved["key"] = platform.TrafficProcessMatch{Instance: "pid7"}
 			got, err := h.report(t.Context(), q, b, resolution)
 			if err != nil || len(got.Connections) != 1 || got.Connections[0].Connection.ID != "match" {
 				t.Fatalf("connections %v, error %v", got.Connections, err)

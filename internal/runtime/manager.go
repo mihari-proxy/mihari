@@ -83,7 +83,7 @@ type GeoIPService interface {
 }
 
 type Options struct {
-	ResolveTrafficProcesses func(context.Context, []platform.TrafficProcessRequest) map[string]string
+	ResolveTrafficProcesses func(context.Context, []platform.TrafficProcessRequest) map[string]platform.TrafficProcessMatch
 	// TrafficPath is the daemon-owned SQLite history file.
 	TrafficPath        string
 	RecoveryOnly       bool

@@ -23,7 +23,7 @@ type Options struct {
 	Path        string
 	Preferences func() protocol.TrafficPreferences
 	Sample      func(context.Context) (Scope, mihomo.Connections, error)
-	Resolve     func(context.Context, []platform.TrafficProcessRequest) map[string]string
+	Resolve     func(context.Context, []platform.TrafficProcessRequest) map[string]platform.TrafficProcessMatch
 	Report      func(context.Context, string, error)
 }
 
@@ -47,7 +47,7 @@ type sample struct {
 type identified struct {
 	interrupted bool
 	requests    []platform.TrafficProcessRequest
-	result      map[string]string
+	result      map[string]platform.TrafficProcessMatch
 }
 type writeBatch struct {
 	id string
@@ -303,7 +303,7 @@ func (c *collector) startLookup(ctx context.Context) {
 		defer c.workers.Done()
 		limit, cancel := context.WithTimeout(ctx, 3*time.Second)
 		defer cancel()
-		var ids map[string]string
+		var ids map[string]platform.TrafficProcessMatch
 		if c.options.Resolve != nil {
 			ids = c.options.Resolve(limit, group)
 		}
@@ -425,7 +425,7 @@ func (c *collector) shutdown(ctx context.Context) {
 	// Persist every observation accepted by the run loop, including any outstanding attribution.
 	c.flush(cleanup, time.Now())
 	for group := c.a.identities.take(128); len(group) > 0; group = c.a.identities.take(128) {
-		var result map[string]string
+		var result map[string]platform.TrafficProcessMatch
 		if c.options.Resolve != nil {
 			result = c.options.Resolve(cleanup, group)
 		}

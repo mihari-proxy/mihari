@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/mihari-proxy/mihari/internal/platform"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -19,15 +21,20 @@ var ErrQuery = errors.New("invalid traffic history query")
 type dimension struct{ key, label string }
 
 var groups = map[string]dimension{
-	"program": {"program_key", "coalesce(nullif(program,''),'Unknown program')"},
+	"program": {"actual_key", "coalesce(nullif(actual_program,''),'Unknown program')"},
 	"source":  {"source", "coalesce(nullif(source,''),'Unknown source')"},
 	"node":    {"node_key", "node"},
 	"egress":  {"egress", "coalesce(nullif(egress,''),'No override')"},
 	"process": {"actual", "coalesce(nullif(actual,''),'Unknown process instance')"},
 }
 
+// Both sampled connections and minute totals use the same pending resolution.
+const resolvedColumns = `CASE WHEN r.container THEN 'local' ELSE s.kind END AS actual_kind,coalesce(r.instance,s.instance) AS actual,
+ CASE WHEN s.program_key='' AND coalesce(r.path,'')<>'' THEN 'path:'||r.path ELSE s.program_key END AS actual_key,
+ CASE WHEN s.program_key='' THEN coalesce(nullif(r.path,''),s.program) ELSE s.program END AS actual_program`
+
 const usageView = `WITH all_usage AS (SELECT * FROM usage WHERE minute BETWEEN ? AND ? UNION ALL SELECT * FROM preview_usage WHERE minute BETWEEN ? AND ?),
- observed AS (SELECT u.*,coalesce(r.instance,u.instance) AS actual FROM all_usage u LEFT JOIN preview_resolved r ON u.pending=r.key) `
+ observed AS (SELECT s.*,` + resolvedColumns + ` FROM all_usage s LEFT JOIN preview_resolved r ON s.pending=r.key) `
 const counterView = `WITH observations AS (SELECT * FROM counters WHERE minute BETWEEN ? AND ? UNION ALL SELECT * FROM preview_counters WHERE minute BETWEEN ? AND ?) `
 
 func validate(q protocol.TrafficQuery) (protocol.TrafficQuery, error) {
@@ -96,14 +103,17 @@ func (h *history) report(ctx context.Context, q protocol.TrafficQuery, overlays 
 		return out, err
 	}
 	defer rollback(tx, &resultErr) // Rolls back the TEMP overlay after the consistent read.
-	_, err = tx.ExecContext(ctx, `CREATE TEMP TABLE preview_gaps (lo INTEGER,hi INTEGER,stopped INTEGER); CREATE TEMP TABLE preview_usage (`+usageColumns+`); CREATE TEMP TABLE preview_counters (`+counterColumns+`); CREATE TEMP TABLE preview_resolved (key TEXT PRIMARY KEY,instance TEXT);`)
+	_, err = tx.ExecContext(ctx, `CREATE TEMP TABLE preview_gaps (lo INTEGER,hi INTEGER,stopped INTEGER); CREATE TEMP TABLE preview_usage (`+usageColumns+`); CREATE TEMP TABLE preview_counters (`+counterColumns+`); CREATE TEMP TABLE preview_resolved (key TEXT PRIMARY KEY,instance TEXT,path TEXT,container INTEGER);`)
 	if err != nil {
 		return out, err
 	}
 	lo, hi := q.From.Truncate(time.Minute).Unix(), q.To.Truncate(time.Minute).Unix()
 	var preview *connectionPreview
 	if q.Group == "connection" {
-		preview = &connectionPreview{query: q, from: lo, to: hi}
+		preview = &connectionPreview{query: q, from: lo, to: hi, resolved: map[string]platform.TrafficProcessMatch{}}
+		for _, b := range overlays {
+			maps.Copy(preview.resolved, b.Resolved)
+		}
 		if _, err = tx.ExecContext(ctx, "CREATE TEMP TABLE preview_connections ("+connectionColumns+"); CREATE TEMP TABLE preview_closures ("+closureColumns+")"); err != nil {
 			return out, err
 		}
@@ -147,12 +157,12 @@ func (h *history) report(ctx context.Context, q protocol.TrafficQuery, overlays 
 	}
 	where, extra := filterSQL(q)
 	args := append(bounds[:len(bounds):len(bounds)], extra...)
-	if err = tx.QueryRowContext(ctx, usageView+"SELECT coalesce(sum(up),0),coalesce(sum(down),0) FROM observed WHERE kind='unknown' AND "+where, args...).Scan(&out.UnknownSource.Upload, &out.UnknownSource.Download); err != nil {
+	if err = tx.QueryRowContext(ctx, usageView+"SELECT coalesce(sum(up),0),coalesce(sum(down),0) FROM observed WHERE actual_kind='unknown' AND "+where, args...).Scan(&out.UnknownSource.Upload, &out.UnknownSource.Download); err != nil {
 		return out, err
 	}
-	scope := "kind='local'"
+	scope := "actual_kind='local'"
 	if q.IncludeLAN {
-		scope = "kind IN ('local','lan')"
+		scope = "actual_kind IN ('local','lan')"
 	}
 	where = " FROM observed WHERE " + scope + " AND " + where
 	if q.Group == "connection" {

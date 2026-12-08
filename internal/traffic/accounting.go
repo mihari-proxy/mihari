@@ -4,6 +4,7 @@ package traffic
 import (
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
 	"github.com/mihari-proxy/mihari/internal/mihomo"
+	"github.com/mihari-proxy/mihari/internal/platform"
 	"net/netip"
 	"strconv"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 // Scope identifies the running core and configuration in effect at observation.
 type Scope struct {
+	ProcessGeneration uint64
 	// ObservedAt is when the snapshot read completed, before enrichment.
 	ObservedAt                             time.Time
 	PID                                    int
@@ -44,11 +46,11 @@ type batch struct {
 	Facts       map[fact]protocol.TrafficBytes
 	Core        map[int64]bucket
 	Seen        time.Time
-	Resolved    map[string]string
+	Resolved    map[string]platform.TrafficProcessMatch
 }
 
 func newBatch() batch {
-	return batch{Closures: map[string]observedClose{}, Connections: map[sampledKey]sampledConnection{}, Facts: map[fact]protocol.TrafficBytes{}, Core: map[int64]bucket{}, Resolved: map[string]string{}}
+	return batch{Closures: map[string]observedClose{}, Connections: map[sampledKey]sampledConnection{}, Facts: map[fact]protocol.TrafficBytes{}, Core: map[int64]bucket{}, Resolved: map[string]platform.TrafficProcessMatch{}}
 }
 
 type accounting struct {
@@ -77,7 +79,7 @@ func (a *accounting) observe(now time.Time, scope Scope, s mihomo.Connections, b
 			observed.Download += current.Download
 		}
 	}
-	a.identities.observe(scope, s.Connections)
+	a.identities.observe(scope, s.Connections, b)
 	elapsed := now.Sub(a.last).Seconds()
 	previous := make(map[string]protocol.TrafficBytes, len(s.Connections))
 	for _, c := range s.Connections {
@@ -106,7 +108,10 @@ func (a *accounting) observe(now time.Time, scope Scope, s mihomo.Connections, b
 			key = connectionKey(scope, c.ID)
 		}
 		if r := a.identities.active[k.Pending]; r.tried {
-			k.Instance = r.instance
+			k.applyMatch(r.match)
+			if c.Metadata.ProcessPath == "" && r.match.Path != "" {
+				c.Metadata.ProcessPath = r.match.Path
+			}
 			k.Pending = ""
 		}
 		rk := sampledKey{k, key}
@@ -141,6 +146,17 @@ func (a *accounting) observe(now time.Time, scope Scope, s mihomo.Connections, b
 	a.last = now
 }
 
+func (d *Dimensions) applyMatch(m platform.TrafficProcessMatch) {
+	d.Instance = m.Instance
+	if m.Container {
+		d.Kind = "local"
+	}
+	if d.ProgramKey == "" && m.Path != "" {
+		d.Program = m.Path
+		d.ProgramKey = "path:" + m.Path
+	}
+}
+
 func dimensions(scope Scope, c mihomo.Connection) Dimensions {
 	d := Dimensions{Egress: scope.Egress, Program: c.Metadata.ProcessPath, Source: c.Metadata.SourceIP, Kind: "unknown", Outbound: "unknown"}
 	if d.Program != "" {
@@ -162,7 +178,7 @@ func dimensions(scope Scope, c mihomo.Connection) Dimensions {
 			}
 		}
 	}
-	if d.Kind == "local" {
+	if d.Kind == "local" || (platform.SupportsTrafficNamespaces && (c.Metadata.Network == "tcp" || c.Metadata.Network == "udp")) {
 		d.Pending = connectionKey(scope, c.ID)
 	}
 	if len(c.Chains) > 0 {
