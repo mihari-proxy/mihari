@@ -13,8 +13,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 const namespaceRefreshInterval = 30 * time.Second
@@ -24,28 +22,32 @@ type trafficNamespace struct {
 	pids []string
 }
 type namespaceSnapshot struct {
-	byAddress   map[netip.Addr][]*trafficNamespace
-	boot        int64
-	generation  uint64
-	births      uint64
-	startMargin time.Duration
+	byAddress  map[netip.Addr][]*trafficNamespace
+	boot       int64
+	generation uint64
+	births     uint64
 }
 type namespaceDiscovery struct {
-	snapshot *namespaceSnapshot
-	host     string
-	entries  []os.DirEntry
-	spaces   map[string]*trafficNamespace
+	unpublished bool
+	host        string
+	boot        int64
+	births      uint64
+	known       map[procDirectory]string
+	addresses   map[string]map[netip.Addr]bool
+	pending     []procDirectory
 }
 
 // TrafficProcessResolver indexes visible network namespaces for one Stats collector.
 // The sample worker advances discovery; the lookup worker reads published snapshots.
 type TrafficProcessResolver struct {
-	root      string
-	list      func(string) ([]os.DirEntry, error)
-	original  func(context.Context, flowTuple) (flowTuple, bool)
-	published atomic.Pointer[namespaceSnapshot]
-	build     *namespaceDiscovery
-	next      time.Time
+	root        string
+	list        func(string) ([]os.DirEntry, error)
+	roster      func(context.Context, string) (map[procDirectory]bool, error)
+	fullRefresh time.Time
+	original    func(context.Context, flowTuple) (flowTuple, bool)
+	published   atomic.Pointer[namespaceSnapshot]
+	build       *namespaceDiscovery
+	next        time.Time
 }
 
 func (p *TrafficProcessResolver) procRoot() string {
@@ -61,28 +63,26 @@ func (p *TrafficProcessResolver) entries(dir string) ([]os.DirEntry, error) {
 	return os.ReadDir(dir)
 }
 
-// Refresh advances discovery by at most 256 directory entries per sample. The
-// lookup path never starts discovery, even on a batch consisting only of misses.
+// Refresh is driven by samples, independently of lookups. A census reads the
+// PID directory once. Only new directory identities need namespace inspection.
 func (p *TrafficProcessResolver) Refresh(ctx context.Context) uint64 {
-	current := p.published.Load()
 	var generation uint64
-	if current != nil {
+	if current := p.published.Load(); current != nil {
 		generation = current.generation
 	}
-	if ctx.Err() != nil || time.Now().Before(p.next) {
+	now := time.Now()
+	if ctx.Err() != nil || now.Before(p.next) {
 		return generation
 	}
 	root := p.procRoot()
-	if p.build == nil {
-		p.next = time.Now().Add(namespaceRefreshInterval)
-		births, ok := procTaskBirths(root)
-		if !ok {
-			return generation
-		}
-		entries, err := p.entries(root)
-		if err != nil {
-			return generation
-		}
+	p.next = now.Add(5 * time.Second)
+	births, ok := procTaskBirths(root)
+	if !ok {
+		return generation
+	}
+	b := p.build
+	full := b == nil || (!b.unpublished && !now.Before(p.fullRefresh))
+	if full {
 		host, err := os.Readlink(filepath.Join(root, "self/ns/net"))
 		if err != nil {
 			return generation
@@ -91,82 +91,111 @@ func (p *TrafficProcessResolver) Refresh(ctx context.Context) uint64 {
 		if boot <= 0 {
 			return generation
 		}
-		p.build = &namespaceDiscovery{snapshot: &namespaceSnapshot{byAddress: map[netip.Addr][]*trafficNamespace{}, boot: boot, generation: generation + 1, births: births, startMargin: procStartMargin(boot)}, host: host, entries: entries, spaces: map[string]*trafficNamespace{}}
-		p.next = time.Time{}
+		b = &namespaceDiscovery{host: host, boot: boot, known: map[procDirectory]string{}, addresses: map[string]map[netip.Addr]bool{}}
 	}
-	b := p.build
-	for range min(256, len(b.entries)) {
+	if full || b.births != births {
+		read := p.roster
+		if read == nil {
+			read = procDirectories
+		}
+		dirs, err := read(ctx, root)
+		if err != nil {
+			return generation
+		}
+		b.reconcile(dirs)
+		b.unpublished = true
+		b.births = births
+		p.build = b
+		if full {
+			p.fullRefresh = time.Time{}
+		}
+	} else if !b.unpublished {
+		return generation
+	}
+	for range min(256, len(b.pending)) {
 		if ctx.Err() != nil {
 			return generation
 		}
-		e := b.entries[0]
-		b.entries = b.entries[1:]
-		if _, err := strconv.Atoi(e.Name()); err != nil {
-			continue
-		}
-		dir := filepath.Join(root, e.Name())
+		pid := b.pending[0]
+		dir := filepath.Join(root, pid.name)
 		ns, err := os.Readlink(filepath.Join(dir, "ns/net"))
 		if err != nil || ns == b.host {
-			continue
-		}
-		space := b.spaces[ns]
-		if space == nil {
+			ns = ""
+		} else if _, ok := b.addresses[ns]; !ok {
 			ips := namespaceAddresses(ctx, dir)
 			if ctx.Err() != nil {
-				p.build = nil
 				return generation
 			}
-			if len(ips) == 0 {
-				continue
-			}
-			space = &trafficNamespace{id: ns}
-			b.spaces[ns] = space
-			for ip := range ips {
-				b.snapshot.byAddress[ip] = append(b.snapshot.byAddress[ip], space)
+			if len(ips) > 0 {
+				b.addresses[ns] = ips
 			}
 		}
-		space.pids = append(space.pids, e.Name())
+		b.known[pid] = ns
+		b.pending = b.pending[1:]
+	}
+	if len(b.pending) > 0 {
+		p.next = time.Time{}
+		return generation
 	}
 	if ctx.Err() != nil {
-		p.build = nil
 		return generation
 	}
-	if len(b.entries) > 0 {
+	// A birth during the pass is reconciled on the next sample, without
+	// discarding work or waiting for the full refresh interval.
+	if end, ok := procTaskBirths(root); !ok || end != births {
+		p.next = time.Time{}
 		return generation
 	}
-	p.published.Store(b.snapshot)
-	p.build = nil
-	p.next = time.Now().Add(namespaceRefreshInterval)
-	return b.snapshot.generation
+	p.published.Store(b.snapshot(generation + 1))
+	b.unpublished = false
+	if p.fullRefresh.IsZero() {
+		p.fullRefresh = now.Add(namespaceRefreshInterval)
+	}
+	return generation + 1
 }
 
-// btime truncates the boot epoch to seconds. Reading boottime before wall
-// time gives an upper bound on the missing fraction; stat starttime adds
-// at most one USER_HZ tick. Keep the reported instance key stable.
-func procStartMargin(boot int64) time.Duration {
-	const tick = 10 * time.Millisecond
-	var elapsed unix.Timespec
-	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &elapsed); err == nil {
-		upper := time.Now().Add(-time.Duration(elapsed.Nano())).Sub(time.Unix(boot, 0))
-		if upper >= 0 && upper < time.Second {
-			return upper + tick
+func (b *namespaceDiscovery) reconcile(live map[procDirectory]bool) {
+	for pid := range b.known {
+		if !live[pid] {
+			delete(b.known, pid)
 		}
 	}
-	return time.Second + tick
+	b.pending = b.pending[:0]
+	for pid := range live {
+		if _, ok := b.known[pid]; !ok {
+			b.pending = append(b.pending, pid)
+		}
+	}
 }
 
-// Linux counts all task births monotonically. A changed counter invalidates
-// completeness of the cached roster, even if an exit kept the PID count equal.
-// A miss waits for the next independently scheduled discovery pass.
+func (b *namespaceDiscovery) snapshot(gen uint64) *namespaceSnapshot {
+	idx := &namespaceSnapshot{byAddress: map[netip.Addr][]*trafficNamespace{}, boot: b.boot, births: b.births, generation: gen}
+	spaces := map[string]*trafficNamespace{}
+	for pid, ns := range b.known {
+		if ns == "" {
+			continue
+		}
+		space := spaces[ns]
+		if space == nil {
+			space = &trafficNamespace{id: ns}
+			spaces[ns] = space
+			for ip := range b.addresses[ns] {
+				idx.byAddress[ip] = append(idx.byAddress[ip], space)
+			}
+		}
+		space.pids = append(space.pids, pid.name)
+	}
+	return idx
+}
+
+// The intr line can exceed bufio.Scanner's token limit on large systems.
 func procTaskBirths(root string) (uint64, bool) {
-	f, err := os.Open(filepath.Join(root, "stat"))
+	raw, err := os.ReadFile(filepath.Join(root, "stat"))
 	if err != nil {
 		return 0, false
 	}
-	defer f.Close()
-	scan := bufio.NewScanner(f)
-	for scan.Scan() {
-		if v, ok := strings.CutPrefix(scan.Text(), "processes "); ok {
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if v, ok := strings.CutPrefix(line, "processes "); ok {
 			n, err := strconv.ParseUint(v, 10, 64)
 			return n, err == nil
 		}
@@ -234,6 +263,9 @@ func (p *TrafficProcessResolver) lookupContainers(ctx context.Context, requests 
 		lookupOriginal = conntrackOriginal
 	}
 	for _, r := range requests {
+		if r.Start.IsZero() {
+			continue
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -254,7 +286,9 @@ func (p *TrafficProcessResolver) lookupContainers(ctx context.Context, requests 
 			spaces = idx.byAddress[original.local.Addr()]
 		}
 		if len(spaces) == 1 {
-			r.Start = r.Start.Add(-idx.startMargin)
+			// btime truncates to seconds and proc starttime to USER_HZ ticks.
+			// The latest possible process start must predate this connection.
+			r.Start = r.Start.Add(-time.Second - 10*time.Millisecond)
 			groups[spaces[0]] = append(groups[spaces[0]], r)
 		}
 	}

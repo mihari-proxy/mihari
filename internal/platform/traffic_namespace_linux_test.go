@@ -40,10 +40,11 @@ func TestNamespaceLookupAcrossBatches(t *testing.T) {
 	write("42/net/fib_trie", " |-- 172.22.0.3\n /32 host LOCAL\n")
 	write("42/stat", "42 (curl) S "+strings.Repeat("0 ", 18)+"100\n")
 	procLists, fdLists := 0, 0
-	resolver := TrafficProcessResolver{root: root, list: func(path string) ([]os.DirEntry, error) {
+	resolver := TrafficProcessResolver{root: root, roster: func(ctx context.Context, path string) (map[procDirectory]bool, error) {
+		procLists++
+		return procDirectories(ctx, path)
+	}, list: func(path string) ([]os.DirEntry, error) {
 		switch path {
-		case root:
-			procLists++
 		case filepath.Join(dir, "fd"):
 			fdLists++
 		default:
@@ -95,6 +96,11 @@ func TestNamespaceLookupAcrossBatches(t *testing.T) {
 			t.Fatalf("inexact conntrack query %+v", tuple)
 		}
 		return first.tuples()[0], true
+	}
+	missingStart := tun
+	missingStart.Start = time.Time{}
+	if got := resolver.Lookup(t.Context(), []TrafficProcessRequest{missingStart}); len(got) != 0 || queries != 0 {
+		t.Fatal("missing timestamp triggered tuple recovery")
 	}
 	if got := resolver.Lookup(t.Context(), []TrafficProcessRequest{tun})[tun.Key]; got.Path != "/usr/bin/curl" || queries != 1 {
 		t.Fatalf("translated match %+v, queries=%d", got, queries)
@@ -153,5 +159,65 @@ func TestConntrackReplyMustCorrelateBothDirections(t *testing.T) {
 				t.Fatal("accepted malformed or unrelated mapping")
 			}
 		}
+	}
+}
+
+func TestNamespaceRefreshCatchesUpWithUnrelatedBirths(t *testing.T) {
+	root := t.TempDir()
+	mkdir := func(name string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(root, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(name, data string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := func(name, target string) {
+		t.Helper()
+		if err := os.Symlink(target, filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkdir("self/ns")
+	link("self/ns/net", "net:[1]")
+	for i := 1; i <= 600; i++ {
+		mkdir(fmt.Sprintf("%d/ns", i))
+		if i != 42 {
+			link(fmt.Sprintf("%d/ns/net", i), "net:[1]")
+		}
+	}
+	link("42/ns/net", "net:[2]")
+	mkdir("42/net")
+	mkdir("42/fd")
+	write("42/net/fib_trie", " |-- 172.22.0.3\n /32 host LOCAL\n")
+	write("42/net/tcp", "0: 030016AC:C3CB 020016AC:01BB 01 0:0 0:0 0 0 0 1000\n")
+	write("42/stat", "42 (curl) S "+strings.Repeat("0 ", 18)+"100\n")
+	link("42/exe", "/usr/bin/curl")
+	link("42/fd/4", "socket:[1000]")
+	resolver := TrafficProcessResolver{root: root}
+	var gen uint64
+	for i := 0; i < 4 && gen == 0; i++ {
+		mkdir(fmt.Sprintf("%d/ns", 800+i))
+		link(fmt.Sprintf("%d/ns/net", 800+i), "net:[1]")
+		write("stat", fmt.Sprintf("btime 100\nprocesses %d\n", 601+i))
+		gen = resolver.Refresh(t.Context())
+	}
+	req := TrafficProcessRequest{Key: "curl", Container: true, Network: "tcp", SourceIP: "172.22.0.3", SourcePort: "50123", DestIP: "172.22.0.2", DestPort: "443", Start: time.Unix(110, 0)}
+	if gen == 0 || resolver.Lookup(t.Context(), []TrafficProcessRequest{req})[req.Key].Path != "/usr/bin/curl" {
+		t.Fatal("unrelated process creation starved attribution")
+	}
+}
+
+func TestProcTaskBirthsAfterLongInterruptLine(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "stat"), []byte("intr "+strings.Repeat("0 ", 40000)+"\nprocesses 984\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if count, ok := procTaskBirths(root); !ok || count != 984 {
+		t.Fatalf("counter=%d ok=%t", count, ok)
 	}
 }
