@@ -56,7 +56,7 @@ func (r TrafficProcessRequest) tuples() []flowTuple {
 			out = append(out, flowTuple{nw, src, remote})
 		}
 	}
-	if nw == "udp" {
+	if nw == "udp" && (!r.Container || len(out) > 0) {
 		out = append(out, flowTuple{nw, src, netip.AddrPort{}})
 		// Unconnected UDP sockets may bind a wildcard on the observed interface's
 		// address family. Consider both wildcard and specific owners for ambiguity.

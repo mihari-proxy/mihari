@@ -62,3 +62,10 @@ func TestIPv4UDPPortWithIPv6WildcardHasNoProvenOwner(t *testing.T) {
 		t.Fatalf("potentially dual-stack conflicting owner: %s", got)
 	}
 }
+
+func TestContainerUnconnectedUDPWithoutPeerSkipsLookup(t *testing.T) {
+	r := TrafficProcessRequest{Container: true, Network: "udp", SourceIP: "172.22.0.3", SourcePort: "5000"}
+	if got := r.tuples(); len(got) != 0 {
+		t.Fatalf("incomplete UDP request produced lookup tuples: %v", got)
+	}
+}
