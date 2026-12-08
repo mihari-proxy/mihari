@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
+	"github.com/mihari-proxy/mihari/internal/platform"
 
 	_ "modernc.org/sqlite"
 )
@@ -128,15 +129,23 @@ func insertBatch(ctx context.Context, tx *sql.Tx, b batch, preview bool) (result
 	}
 	for key, instance := range b.Resolved {
 		if preview {
-			_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO preview_resolved VALUES(?,?)", key, instance)
+			_, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO preview_resolved VALUES(?,?,?,?)", key, instance.Instance, instance.Path, instance.Container)
 		} else {
-			_, err = tx.ExecContext(ctx, "UPDATE usage SET pending='',instance=? WHERE pending=? AND pending<>''", instance, key)
+			err = applyTrafficMatch(ctx, tx, usage, key, instance)
 		}
 		if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func applyTrafficMatch(ctx context.Context, tx *sql.Tx, table, key string, match platform.TrafficProcessMatch) error {
+	_, err := tx.ExecContext(ctx, "UPDATE "+table+` SET pending='',instance=?1,kind=CASE WHEN ?4 THEN 'local' ELSE kind END,
+	program_key=CASE WHEN program_key='' AND ?2<>'' THEN 'path:'||?2 ELSE program_key END,
+	program=CASE WHEN program_key='' THEN ?2 ELSE program END
+	WHERE pending=?3 AND pending<>''`, match.Instance, match.Path, key, match.Container)
+	return err
 }
 
 func (h *history) save(ctx context.Context, id string, b batch, stamp time.Time) (resultErr error) {

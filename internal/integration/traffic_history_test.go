@@ -37,7 +37,7 @@ func (s trafficTestSupervisor) Run(ctx context.Context) error {
 }
 func (trafficTestSupervisor) Restart(context.Context) error { return nil }
 
-func startHistoryDaemon(t *testing.T, dir string, core *httptest.Server, resolve func(context.Context, []platform.TrafficProcessRequest) map[string]string) (*controlclient.Client, string, func()) {
+func startHistoryDaemon(t *testing.T, dir string, core *httptest.Server, resolve func(context.Context, []platform.TrafficProcessRequest) map[string]platform.TrafficProcessMatch) (*controlclient.Client, string, func()) {
 	t.Helper()
 	prefs, err := preferences.Open(filepath.Join(dir, "preferences.json"))
 	if err != nil {
@@ -112,14 +112,14 @@ func TestTrafficHistory_IPCStopDrainsAttributionAndPreservesSQLite(t *testing.T)
 	var mu sync.Mutex
 	attempted := map[string]int{}
 	markEntered := sync.OnceFunc(func() { close(entered) })
-	resolve := func(ctx context.Context, requests []platform.TrafficProcessRequest) map[string]string {
+	resolve := func(ctx context.Context, requests []platform.TrafficProcessRequest) map[string]platform.TrafficProcessMatch {
 		markEntered()
 		select {
 		case <-unblock:
 		case <-ctx.Done():
 			return nil
 		}
-		out := map[string]string{}
+		out := map[string]platform.TrafficProcessMatch{}
 		mu.Lock()
 		defer mu.Unlock()
 		for _, r := range requests {
@@ -129,7 +129,7 @@ func TestTrafficHistory_IPCStopDrainsAttributionAndPreservesSQLite(t *testing.T)
 				t.Errorf("source port: %v", err)
 			}
 			if port%2 == 0 {
-				out[r.Key] = "PID 42 · synthetic start"
+				out[r.Key] = platform.TrafficProcessMatch{Instance: "PID 42 · synthetic start"}
 			}
 		}
 		return out

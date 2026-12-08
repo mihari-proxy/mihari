@@ -27,13 +27,15 @@ type trafficSampler struct {
 	subscription    string
 	refreshed       time.Time
 	nodes           map[string]bool
+	resolver        *platform.TrafficProcessResolver
 }
 
-func (m *Manager) newTrafficHistory(path string, resolve func(context.Context, []platform.TrafficProcessRequest) map[string]string) *traffic.Service {
-	if resolve == nil {
-		resolve = platform.LookupTrafficProcesses
-	}
+func (m *Manager) newTrafficHistory(path string, resolve func(context.Context, []platform.TrafficProcessRequest) map[string]platform.TrafficProcessMatch) *traffic.Service {
 	sampler := &trafficSampler{m: m}
+	if resolve == nil {
+		sampler.resolver = &platform.TrafficProcessResolver{}
+		resolve = sampler.resolver.Lookup
+	}
 	return traffic.New(traffic.Options{Path: path, Preferences: func() protocol.TrafficPreferences { return m.TUIPreferences().Traffic }, Sample: sampler.sample, Resolve: resolve, Report: func(ctx context.Context, op string, err error) { m.reportWarning(ctx, "traffic", op, err) }})
 }
 
@@ -58,6 +60,9 @@ func (s *trafficSampler) sample(ctx context.Context) (traffic.Scope, mihomo.Conn
 		return scope, mihomo.Connections{}, err
 	}
 	scope.ObservedAt = time.Now()
+	if s.resolver != nil {
+		scope.ProcessGeneration = s.resolver.Refresh(ctx)
+	}
 	if scope.Subscription == "" {
 		s.nodes = nil
 		s.subscription = ""

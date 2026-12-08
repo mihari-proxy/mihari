@@ -5,6 +5,8 @@ package platform
 import (
 	"bufio"
 	"context"
+	"errors"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -13,41 +15,24 @@ import (
 	"time"
 )
 
+// SupportsTrafficNamespaces reports whether the resolver can inspect other local network namespaces.
+const SupportsTrafficNamespaces = true
+
 func trafficSocketOwners(ctx context.Context, wanted map[flowTuple]bool) ownerTables {
 	return procTrafficSocketOwners(ctx, "/proc", wanted)
 }
 
 func procTrafficSocketOwners(ctx context.Context, root string, wanted map[flowTuple]bool) ownerTables {
 	inodes := make(map[string]flowTuple)
-	files := map[string]string{}
-	for tuple := range wanted {
-		name := tuple.network
-		if tuple.local.Addr().Is6() {
-			name += "6"
+	for name, network := range procFlowTables(wanted) {
+		if err := readFlowInodes(ctx, filepath.Join(root, "net", name), network, wanted, inodes); err != nil && !(strings.HasSuffix(name, "6") && errors.Is(err, os.ErrNotExist)) {
+			return nil
 		}
-		files[name] = tuple.network
-		// Dual-stack sockets can expose IPv4 mapped addresses in the IPv6 table.
-		if tuple.local.Addr().Is4() {
-			files[tuple.network+"6"] = tuple.network
-		}
-	}
-	for name, network := range files {
-		readFlowInodes(ctx, filepath.Join(root, "net", name), network, wanted, inodes)
 	}
 	if len(inodes) == 0 {
 		return nil
 	}
-	raw, err := os.ReadFile(filepath.Join(root, "stat"))
-	if err != nil {
-		return nil
-	}
-	var boot int64
-	for line := range strings.SplitSeq(string(raw), "\n") {
-		if value, ok := strings.CutPrefix(line, "btime "); ok {
-			boot, _ = strconv.ParseInt(value, 10, 64)
-			break
-		}
-	}
+	boot := procBootTime(root)
 	if boot <= 0 {
 		return nil
 	}
@@ -56,6 +41,7 @@ func procTrafficSocketOwners(ctx context.Context, root string, wanted map[flowTu
 		return nil
 	}
 	result := ownerTables{}
+	claimed := make(map[string]bool)
 	// Visit each PID once for the batch. A later PID can hold an inherited
 	// descriptor for an already-found inode and invalidate its attribution.
 	for _, entry := range entries {
@@ -87,22 +73,64 @@ func procTrafficSocketOwners(ctx context.Context, root string, wanted map[flowTu
 			if owner.pid == 0 {
 				owner = procFlowOwner(dir, pid, boot)
 			}
+			claimed[target] = true
 			result[tuple] = append(result[tuple], owner)
+		}
+	}
+	// A matching socket without a visible owner also makes the tuple ambiguous.
+	for inode, tuple := range inodes {
+		if !claimed[inode] {
+			result[tuple] = append(result[tuple], flowOwner{})
 		}
 	}
 	return result
 }
 
-func readFlowInodes(ctx context.Context, path, network string, wanted map[flowTuple]bool, out map[string]flowTuple) {
+func procBootTime(root string) int64 {
+	raw, err := os.ReadFile(filepath.Join(root, "stat"))
+	if err != nil {
+		return 0
+	}
+	var boot int64
+	for line := range strings.SplitSeq(string(raw), "\n") {
+		if value, ok := strings.CutPrefix(line, "btime "); ok {
+			boot, err = strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				return 0
+			}
+			break
+		}
+	}
+	return boot
+}
+
+func procFlowTables(wanted map[flowTuple]bool) map[string]string {
+	files := map[string]string{}
+	for tuple := range wanted {
+		name := tuple.network
+		if tuple.local.Addr().Is6() {
+			name += "6"
+		}
+		files[name] = tuple.network
+		// Dual-stack sockets can expose IPv4 mapped addresses in the IPv6 table.
+		if tuple.local.Addr().Is4() {
+			files[tuple.network+"6"] = tuple.network
+		}
+	}
+	return files
+}
+
+func readFlowInodes(ctx context.Context, path, network string, wanted map[flowTuple]bool, out map[string]flowTuple) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return
+		return err
 	}
 	defer f.Close()
+	complete := map[string]flowTuple{}
 	scan := bufio.NewScanner(f)
 	for scan.Scan() {
 		if ctx.Err() != nil {
-			return
+			return ctx.Err()
 		}
 		cols := strings.Fields(scan.Text())
 		if len(cols) < 10 || cols[9] == "0" || (network == "tcp" && cols[3] != "01") {
@@ -110,9 +138,14 @@ func readFlowInodes(ctx context.Context, path, network string, wanted map[flowTu
 		}
 		tuple := flowTuple{network, procFlowAddress(cols[1]), procFlowAddress(cols[2])}
 		if wanted[tuple] {
-			out["socket:["+cols[9]+"]"] = tuple
+			complete["socket:["+cols[9]+"]"] = tuple
 		}
 	}
+	if err := scan.Err(); err != nil {
+		return err
+	}
+	maps.Copy(out, complete)
+	return nil
 }
 
 func procFlowAddress(field string) netip.AddrPort {

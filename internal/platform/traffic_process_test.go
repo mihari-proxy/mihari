@@ -22,7 +22,7 @@ func TestMatchTrafficProcesses_IdentityEvidence(t *testing.T) {
 		{"ambiguous socket", []flowOwner{{210, "/test/browser", started}, {220, "/test/browser", started}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := matchTrafficProcesses([]TrafficProcessRequest{r}, ownerTables{tuple: tc.entries})[r.Key]
+			got := matchTrafficProcesses([]TrafficProcessRequest{r}, ownerTables{tuple: tc.entries})[r.Key].Instance
 			if tc.want {
 				if got != "PID 210 · "+started.Format(time.RFC3339Nano) {
 					t.Fatalf("identity=%q", got)
@@ -40,12 +40,12 @@ func TestMatchTrafficProcesses_UDPWildcardAndConcreteOwners(t *testing.T) {
 	wildcard := flowTuple{"udp", netip.MustParseAddrPort("0.0.0.0:50000"), netip.AddrPort{}}
 	owner := flowOwner{12, "/test/browser", now.Add(-time.Hour)}
 	tables := ownerTables{wildcard: {owner}}
-	if id := matchTrafficProcesses([]TrafficProcessRequest{r}, tables)[r.Key]; id == "" {
+	if id := matchTrafficProcesses([]TrafficProcessRequest{r}, tables)[r.Key].Instance; id == "" {
 		t.Fatal("single wildcard owner missing")
 	}
 	specific := flowTuple{"udp", netip.MustParseAddrPort("127.0.0.1:50000"), netip.AddrPort{}}
 	tables[specific] = []flowOwner{{13, "/test/browser", owner.started}}
-	if id := matchTrafficProcesses([]TrafficProcessRequest{r}, tables)[r.Key]; id != "" {
+	if id := matchTrafficProcesses([]TrafficProcessRequest{r}, tables)[r.Key].Instance; id != "" {
 		t.Fatalf("multiple socket owners => %q", id)
 	}
 }
@@ -54,11 +54,18 @@ func TestIPv4UDPPortWithIPv6WildcardHasNoProvenOwner(t *testing.T) {
 	r := TrafficProcessRequest{Key: "A", Network: "udp", SourceIP: "192.0.2.4", SourcePort: "50000", Process: "browser", Start: time.Unix(5, 0)}
 	possible := flowTuple{network: "udp", local: netip.MustParseAddrPort("[::]:50000")}
 	tables := ownerTables{possible: {{pid: 42, path: "/test/browser", started: time.Unix(1, 0)}}}
-	if got := matchTrafficProcesses([]TrafficProcessRequest{r}, tables)[r.Key]; got != "" {
+	if got := matchTrafficProcesses([]TrafficProcessRequest{r}, tables)[r.Key].Instance; got != "" {
 		t.Fatalf("IPv6-only mode is unknown: %s", got)
 	}
 	tables[flowTuple{network: "udp", local: netip.MustParseAddrPort("0.0.0.0:50000")}] = []flowOwner{{pid: 43, path: "/test/browser", started: time.Unix(2, 0)}}
-	if got := matchTrafficProcesses([]TrafficProcessRequest{r}, tables)[r.Key]; got != "" {
+	if got := matchTrafficProcesses([]TrafficProcessRequest{r}, tables)[r.Key].Instance; got != "" {
 		t.Fatalf("potentially dual-stack conflicting owner: %s", got)
+	}
+}
+
+func TestContainerUnconnectedUDPWithoutPeerSkipsLookup(t *testing.T) {
+	r := TrafficProcessRequest{Container: true, Network: "udp", SourceIP: "172.22.0.3", SourcePort: "5000"}
+	if got := r.tuples(); len(got) != 0 {
+		t.Fatalf("incomplete UDP request produced lookup tuples: %v", got)
 	}
 }

@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/mihari-proxy/mihari/internal/platform"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/mihari-proxy/mihari/internal/connection"
@@ -46,11 +48,12 @@ const connectionView = `WITH samples AS (
  SELECT * FROM connection_usage WHERE minute BETWEEN ? AND ?
  UNION ALL SELECT * FROM preview_connections WHERE minute BETWEEN ? AND ?
 ), observed AS (
- SELECT s.*,coalesce(r.instance,s.instance) AS actual FROM samples s
+ SELECT s.*,` + resolvedColumns + ` FROM samples s
  LEFT JOIN preview_resolved r ON s.pending=r.key
 ) `
 
 type connectionPreview struct {
+	resolved map[string]platform.TrafficProcessMatch
 	query    protocol.TrafficQuery
 	from, to int64
 }
@@ -58,6 +61,10 @@ type connectionPreview struct {
 // accepts checks the immutable dimensions before encoding a pending snapshot.
 // SQLite applies the process filter after joining resolutions from every batch.
 func (p *connectionPreview) accepts(f fact) bool {
+	if m, ok := p.resolved[f.Pending]; ok {
+		f.applyMatch(m)
+		f.Pending = ""
+	}
 	if f.Minute < p.from || f.Minute > p.to || (f.Kind != "local" && !(p.query.IncludeLAN && f.Kind == "lan")) {
 		return false
 	}
@@ -127,7 +134,7 @@ func writeConnections(ctx context.Context, tx *sql.Tx, b batch, preview *connect
 	}
 	if preview == nil {
 		for key, instance := range b.Resolved {
-			if _, err := tx.ExecContext(ctx, "UPDATE connection_usage SET pending='',instance=? WHERE pending=? AND pending<>''", instance, key); err != nil {
+			if err := applyTrafficMatch(ctx, tx, table, key, instance); err != nil {
 				return err
 			}
 		}
@@ -144,7 +151,7 @@ func readConnections(ctx context.Context, tx *sql.Tx, q protocol.TrafficQuery, w
 		return err
 	}
 	// Group first so the sort uses the destination at the latest matching sample.
-	grouped := connectionView + ", grouped AS (SELECT connection_key,sum(up) AS up,sum(down) AS down,max(seen) AS seen,snapshot" + where + " GROUP BY connection_key)"
+	grouped := connectionView + ", grouped AS (SELECT connection_key,sum(up) AS up,sum(down) AS down,max(seen) AS seen,snapshot,actual_key" + where + " GROUP BY connection_key)"
 	table := "grouped"
 	order := map[string]string{"upload": "up", "download": "down", "total": "up+down"}[q.Sort]
 	if q.Sort == "name" {
@@ -164,7 +171,7 @@ func readConnections(ctx context.Context, tx *sql.Tx, q protocol.TrafficQuery, w
 		direction = " ASC"
 	}
 	// SQLite takes the bare snapshot column from the row yielding max(seen).
-	const selected = " SELECT r.up,r.down,r.seen,r.snapshot,coalesce(p.closed,d.closed) FROM "
+	const selected = " SELECT r.up,r.down,r.seen,r.snapshot,r.actual_key,coalesce(p.closed,d.closed) FROM "
 	query := grouped + selected + table + " r LEFT JOIN preview_closures p USING(connection_key) LEFT JOIN connection_closures d USING(connection_key)" + " ORDER BY " + order + direction + ",connection_key LIMIT ? OFFSET ?"
 	rows, err := tx.QueryContext(ctx, query, append(args[:len(args):len(args)], q.Limit, q.Offset)...)
 	if err != nil {
@@ -175,12 +182,16 @@ func readConnections(ctx context.Context, tx *sql.Tx, q protocol.TrafficQuery, w
 		var stamp int64
 		var closed sql.NullInt64
 		var raw []byte
-		if err := rows.Scan(&record.Upload, &record.Download, &stamp, &raw, &closed); err != nil {
+		var programKey string
+		if err := rows.Scan(&record.Upload, &record.Download, &stamp, &raw, &programKey, &closed); err != nil {
 			return errors.Join(err, rows.Close())
 		}
 		var snapshot connection.Record
 		if err := json.Unmarshal(raw, &snapshot); err != nil {
 			return errors.Join(err, rows.Close())
+		}
+		if path, ok := strings.CutPrefix(programKey, "path:"); ok && snapshot.Metadata.ProcessPath == "" {
+			snapshot.Metadata.ProcessPath = path
 		}
 		record.Connection, record.RateObserved = snapshot.ControlConnection(), snapshot.RateObserved
 		record.LastObserved = time.Unix(0, stamp)

@@ -2,6 +2,7 @@ package traffic
 
 import (
 	"github.com/mihari-proxy/mihari/internal/control/protocol"
+	"github.com/mihari-proxy/mihari/internal/platform"
 	"path/filepath"
 	"testing"
 	"time"
@@ -26,7 +27,7 @@ func TestHistory_RepairInstanceOnceAcrossReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	repair := newBatch()
-	repair.Resolved["conn"] = "PID 702"
+	repair.Resolved["conn"] = platform.TrafficProcessMatch{Instance: "PID 702"}
 	repair.Seen = now
 	if err = h.save(t.Context(), "two", repair, now); err != nil {
 		t.Fatal(err)
